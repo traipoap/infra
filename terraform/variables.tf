@@ -137,7 +137,7 @@ variable "cluster_node_specs" {
         ]
       },
     {
-      node_name   = "local"
+      node_name   = "proxmox-01"
       vm_id       = 213
       name        = "controlplan-3"
       clone_vm_id = 9100
@@ -152,7 +152,7 @@ variable "cluster_node_specs" {
 
     worker = [
       {
-        node_name   = "local"
+        node_name   = "proxmox-01"
         vm_id       = 221
         name        = "worker-1"
         clone_vm_id = 9100
