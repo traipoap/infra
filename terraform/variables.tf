@@ -7,8 +7,8 @@ variable "network_bridge" {
 }
 
 variable "cluster_subnet" {
-  type        = string
-  default     = "192.168.1.0/24"
+  type    = string
+  default = "192.168.1.0/24"
 }
 
 variable "gateway_ip" {
@@ -38,9 +38,9 @@ variable "proxmox_ssh_username" {
 }
 
 variable "proxmox_password" {
-  type    = string
+  type        = string
   description = "Another way create a variable password into secrets.auto.tfvars file following reference https://developer.hashicorp.com/terraform/language/values/variables"
-  sensitive = true
+  sensitive   = true
 }
 
 # cloud_configs
@@ -62,7 +62,7 @@ variable "ssh_username" {
 variable "ssh_public_keys" {
   type        = list(string)
   description = "Another way create list of SSH public keys into secrets.auto.tfvars file"
-  default     = [""]
+  default     = []
 }
 
 # Resource of main
@@ -72,7 +72,7 @@ variable "ansible_inventory_path" {
 }
 
 variable "ansible_haproxy_path" {
-  type = string
+  type    = string
   default = "../ansible/roles/load-balance/templates/haproxy.cfg.j2"
 }
 
@@ -96,8 +96,28 @@ variable "cluster_node_specs" {
       size         = number
     }))
   })))
+
+  # Fail fast on config mistakes that would otherwise silently corrupt the
+  # cluster: duplicate names get dropped by merge() in locals.tf, duplicate
+  # vm_ids/IPs make PVE reject the clone or collide on the network.
+  validation {
+    condition = (
+      length(distinct(flatten([for _, entries in var.cluster_node_specs : [for e in entries : e.name]])))
+      == length(flatten([for _, entries in var.cluster_node_specs : [for e in entries : e.name]]))
+      &&
+      length(distinct(flatten([for _, entries in var.cluster_node_specs : [for e in entries : e.vm_id]])))
+      == length(flatten([for _, entries in var.cluster_node_specs : [for e in entries : e.vm_id]]))
+      &&
+      length(distinct(flatten([for _, entries in var.cluster_node_specs : [for e in entries : e.ip]])))
+      == length(flatten([for _, entries in var.cluster_node_specs : [for e in entries : e.ip]]))
+      &&
+      alltrue([for _, entries in var.cluster_node_specs : alltrue([for e in entries : length(e.disks) > 0])])
+    )
+    error_message = "cluster_node_specs: VM names, vm_ids and ip offsets must be unique across ALL roles, and every entry must declare at least one disk."
+  }
+
   default = {
-    super  = [
+    super = [
       {
         node_name   = "proxmox-04"
         vm_id       = 111
@@ -136,18 +156,18 @@ variable "cluster_node_specs" {
           { datastore_id = "local", interface = "scsi0", size = 32 }
         ]
       },
-    {
-      node_name   = "proxmox-01"
-      vm_id       = 213
-      name        = "controlplan-3"
-      clone_vm_id = 9100
-      cpu_cores   = 2
-      ram_mb      = 4098
-      ip          = 13
-      disks = [
-        { datastore_id = "worker", interface = "scsi0", size = 32 }
-      ]
-    }
+      {
+        node_name   = "proxmox-01"
+        vm_id       = 213
+        name        = "controlplan-3"
+        clone_vm_id = 9100
+        cpu_cores   = 2
+        ram_mb      = 4098
+        ip          = 13
+        disks = [
+          { datastore_id = "worker", interface = "scsi0", size = 32 }
+        ]
+      }
     ]
 
     worker = [

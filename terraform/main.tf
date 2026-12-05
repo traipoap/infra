@@ -1,16 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
 
 resource "local_file" "ansible_inventory" {
-  filename = var.ansible_inventory_path
+  # Resolve relative to this module so the file lands next to the config
+  # regardless of the directory terraform is invoked from.
+  filename = "${path.module}/${var.ansible_inventory_path}"
   content = templatefile("${path.module}/templates/hosts.tpl", {
     super_nodes  = local.super-node
     master_nodes = local.master_nodes
     worker_nodes = local.worker_nodes
+    ssh_username = var.ssh_username
   })
 }
 
 resource "local_file" "ansible_haproxy" {
-  filename = var.ansible_haproxy_path
+  filename = "${path.module}/${var.ansible_haproxy_path}"
   content = templatefile("${path.module}/templates/haproxy.tpl", {
     master_nodes = local.master_nodes
     worker_nodes = local.worker_nodes
@@ -24,11 +27,18 @@ resource "null_resource" "wait_for_ssh" {
     command = <<-EOT
       echo "Waiting for VMs to be SSH ready..."
       HOSTS="${join(" ", concat(local.super-node, local.master_nodes, local.worker_nodes))}"
+      MAX_ATTEMPTS=60
 
       for host in $HOSTS; do
         echo "Checking $host..."
+        attempt=0
         until ssh -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=5 ${var.ssh_username}@"$host" exit 0 2>/dev/null; do
-          echo "  - $host not ready yet, sleeping 5s..."
+          attempt=$((attempt+1))
+          if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+            echo "ERROR: $host is not SSH-reachable after $((MAX_ATTEMPTS * 5))s" >&2
+            exit 1
+          fi
+          echo "  - $host not ready yet (attempt $attempt/$MAX_ATTEMPTS), sleeping 5s..."
           sleep 5
         done
         echo "  - $host is ready!"
@@ -113,7 +123,7 @@ resource "proxmox_virtual_environment_vm" "nodes" {
   initialization {
     # Provider defaults the cloud-init disk to 'local-lvm'; point it at the
     # role's root-disk datastore instead (must be a VM-disk-capable storage).
-    datastore_id = each.value.disks[0].datastore_id
+    datastore_id      = each.value.disks[0].datastore_id
     user_data_file_id = proxmox_virtual_environment_file.cloud_configs[each.key].id
     ip_config {
       ipv4 {
