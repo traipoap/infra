@@ -145,7 +145,7 @@ variable "cluster_node_specs" {
         ]
       },
       {
-        node_name   = "proxmox"
+        node_name   = "proxmox-03"
         vm_id       = 212
         name        = "controlplan-2"
         clone_vm_id = 9300
@@ -184,7 +184,7 @@ variable "cluster_node_specs" {
         ]
       },
       {
-        node_name   = "proxmox"
+        node_name   = "proxmox-03"
         vm_id       = 222
         name        = "worker-2"
         clone_vm_id = 9300

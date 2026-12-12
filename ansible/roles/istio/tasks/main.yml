@@ -14,6 +14,8 @@
           --set values.cni.cniConfDir=/var/lib/rancher/k3s/agent/etc/cni/net.d \
           --set values.cni.cniBinDir=/var/lib/rancher/k3s/data/cni \
           --set values.cni.privileged=true \
+          --set values.cni.ambient.ipv6=false \
+          --set values.ztunnel.env.IPV6_ENABLED="false" \
           --skip-confirmation
       register: istio_install
       changed_when: "'Installation complete' in istio_install.stdout"
