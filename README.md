@@ -40,14 +40,14 @@ flowchart TD
 | `edge` | 111 | proxmox-04 | 192.168.1.9 | 9500 |
 | `controlplan-1` | 211 | proxmox-02 | 192.168.1.11 | 9400 |
 | `controlplan-2` | 212 | proxmox | 192.168.1.12 | 9300 |
-| `controlplan-3` | 213 | local | 192.168.1.13 | 9100 |
-| `worker-1` | 221 | local | 192.168.1.21 | 9100 |
+| `controlplan-3` | 213 | proxmox-01 | 192.168.1.13 | 9100 |
+| `worker-1` | 221 | proxmox-01 | 192.168.1.21 | 9100 |
 | `worker-2` | 222 | proxmox | 192.168.1.22 | 9300 |
 | `worker-3` | 223 | proxmox-02 | 192.168.1.23 | 9400 |
 
 ### Scaling
 
-`cluster_node_specs` is a map of role → **list** of VM specs, one entry = one VM (a map key holds only one value, hence the list). Add or remove entries to scale a role; set `node_name` per entry to spread VMs across PVE hosts. `locals.tf` fails early if two roles' IP ranges overlap.
+`cluster_node_specs` is a map of role → **list** of VM specs, one entry = one VM (a map key holds only one value, hence the list). Add or remove entries to scale a role; set `node_name` per entry to spread VMs across PVE hosts. A `validation` block on the variable rejects duplicate VM names, VM IDs, or IP offsets across roles before anything is planned — duplicate names would otherwise be silently dropped by `merge()` in `locals.tf`.
 
 ## Architecture Decisions
 
@@ -169,8 +169,10 @@ terraform apply
 Terraform:
 
 1. Generates per-VM cloud-init snippets (hostname, user, SSH keys, static IP)
-2. Clones and configures the VMs (CPU, RAM, disks, bridge), then **blocks until every node is SSH-ready**
+2. Clones and configures the VMs (CPU, RAM, disks, bridge), then **waits for every node to become SSH-ready** (fails with a clear error after ~5 minutes if a node never comes up)
 3. Renders `../ansible/inventory/hosts` and the HAProxy config from the same node list
+
+> ⚠️ `node_name` is a ForceNew attribute of the Proxmox VM resource — changing it for an existing entry **destroys and re-clones that VM** on the new PVE node (same VM ID). Keep names/VM IDs stable per VM; add or remove entries to scale.
 
 ### 4. Run the Ansible playbooks
 
@@ -294,6 +296,20 @@ HAProxy (config rendered by Terraform from `templates/haproxy.tpl`):
 
 > Lab platform. For production: move `admin:securepass` out of the templates, restrict the NFS export to the cluster subnet, terminate TLS at the edge.
 
+## Terraform State
+
+State is stored remotely on **HCP Terraform** (organization `traipoap`, workspace `proxmox`), configured in `terraform/backend.tf`. The workspace runs in **local execution mode**: `terraform plan/apply` execute on your machine and push a new state version to HCP afterwards — every push is kept as a version you can browse and roll back to in the HCP UI (workspace → States tab).
+
+```bash
+cd terraform
+terraform init          # links this directory to the HCP workspace
+terraform state list    # lists resources in the remote state
+terraform show          # dumps the full remote state
+```
+
+- Never run Terraform from a different directory or workspace — that is a different state.
+- The HCP workspace holds the real state; local `*.tfstate` files are gitignored and no longer used.
+
 ## Destroying the Cluster
 
 ```bash
@@ -305,7 +321,8 @@ Removes the cloned VMs and cloud-init snippets. Template VMs, the GitHub Flux re
 
 ## Troubleshooting
 
-- **Terraform hangs on "Waiting for VMs to be SSH ready"** — cloud-init SSH key didn't land. Check the VM's serial console, `ssh_public_keys` in `secrets.auto.tfvars`, and the template VM's cloud-init support.
+- **`wait_for_ssh` fails after ~5 minutes** — a VM never became SSH-reachable. Check the VM's serial console, `ssh_public_keys` in `secrets.auto.tfvars`, and the template VM's cloud-init support.
+- **A VM got recreated when you changed `node_name`** — expected: `node_name` is ForceNew, so Terraform destroys and re-clones the VM on the new PVE node. Keep names/VM IDs stable; scale by adding/removing entries instead.
 - **`flux bootstrap github` fails (playbook 05)** — `APP_GIT_SECRET` must be a PAT with read/write contents on the target repo; `ignore_errors: true` masks this — check the play log.
 - **Worker won't join** — playbook 01 prints the cause. Verify reachability to the first master on `:6443` and that the node token is readable on the master.
 - **`kubectl` not working locally** — playbook 01 copies the rewritten kubeconfig to `~/.kube/config`; re-run that play or fetch `/etc/rancher/k3s/k3s.yaml` from the master.
