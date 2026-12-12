@@ -15,4 +15,7 @@ terraform {
   #     name = "proxmox"
   #   }
   # }
+  backend "local" {
+    path = "terraform.tfstate"
+  }
 }
