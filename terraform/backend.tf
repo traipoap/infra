@@ -9,13 +9,10 @@ terraform {
       version = "0.125.2"
     }
   }
-  # cloud {
-  #   organization = "traipoap"
-  #   workspaces {
-  #     name = "proxmox"
-  #   }
-  # }
-  backend "local" {
-    path = "terraform.tfstate"
+  cloud {
+    organization = "traipoap"
+    workspaces {
+      name = "proxmox"
+    }
   }
 }
