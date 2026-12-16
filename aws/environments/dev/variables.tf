@@ -95,7 +95,7 @@ variable "k3s_origin_domain" {
 
 # Lambda
 variable "function_name" {
-
+  type = list(string)
 }
 variable "cors_origins" {
   type        = string
@@ -133,4 +133,10 @@ variable "timeout" {
   type        = number
   default     = 10
   description = "Lambda function timeout in seconds (max 900)"
+}
+
+variable "container_image_tag" {
+  type        = string
+  default     = "latest"
+  description = "ECR image tag used by the Lambda function (pin a git SHA from CI, or use latest)"
 }

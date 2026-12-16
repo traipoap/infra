@@ -1,3 +1,13 @@
+locals {
+  # Selectable /api/* routing target, driven by var.api_origin_mode:
+  #   "lambda" -> Lambda only, "k3s" -> K3s-Origin only, "group" -> K3s first, Lambda fallback.
+  api_target_origin_id = {
+    lambda = "Lambda-API-Target"
+    k3s    = "K3s-Origin"
+    group  = "K3s-Lambda-OriginGroup"
+  }[var.api_origin_mode]
+}
+
 resource "aws_cloudfront_origin_access_control" "oac" {
   name                              = "s3-astro-oac"
   description                       = "OAC for Astro Static Website"
@@ -102,13 +112,15 @@ resource "aws_cloudfront_distribution" "s3_distribution" {
   aliases             = [var.domain_name]
 
   # API behavior: no caching (TTLs 0), all HTTP methods allowed, and
-  # query strings / cookies / auth headers are forwarded to the origin —
-  # what the Gin API needs. Keeps the K3s→Lambda failover.
+  # query strings / cookies / auth headers are forwarded to the origin.
+  # Target origin is selectable via var.api_origin_mode (default: "k3s").
+  # Note: "group" mode relies on failover, which is unreliable for POST
+  # requests — prefer "lambda" or "k3s" for write-heavy APIs.
   ordered_cache_behavior {
-    path_pattern     = "/api/*"
-    target_origin_id = "K3s-Origin"
-    allowed_methods  = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
-    cached_methods   = ["GET", "HEAD", "OPTIONS"]
+    path_pattern           = "/api/*"
+    target_origin_id       = local.api_target_origin_id
+    allowed_methods        = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
+    cached_methods         = ["GET", "HEAD", "OPTIONS"]
     viewer_protocol_policy = "redirect-to-https"
 
     forwarded_values {
@@ -184,7 +196,7 @@ resource "aws_cloudfront_distribution" "s3_distribution" {
 #   terraform apply -replace=module.cloudfront.null_resource.cloudfront_invalidate
 # Skipped entirely when no AWS keys are passed (module used standalone).
 resource "null_resource" "cloudfront_invalidate" {
-  count    = var.aws_access_key == "" || var.aws_secret_key == "" ? 0 : 1
+  count = var.aws_access_key == "" || var.aws_secret_key == "" ? 0 : 1
   triggers = {
     distribution_id = aws_cloudfront_distribution.s3_distribution.id
   }
@@ -192,11 +204,11 @@ resource "null_resource" "cloudfront_invalidate" {
   depends_on = [aws_cloudfront_distribution.s3_distribution]
 
   provisioner "local-exec" {
-    command     = "aws cloudfront create-invalidation --distribution-id ${aws_cloudfront_distribution.s3_distribution.id} --paths \"/*\""
+    command = "aws cloudfront create-invalidation --distribution-id ${aws_cloudfront_distribution.s3_distribution.id} --paths \"/*\""
     environment = {
       AWS_ACCESS_KEY_ID     = var.aws_access_key
       AWS_SECRET_ACCESS_KEY = var.aws_secret_key
-      AWS_REGION           = "us-east-1" # CloudFront is global; region only satisfies the CLI
+      AWS_REGION            = "us-east-1" # CloudFront is global; region only satisfies the CLI
     }
   }
 }

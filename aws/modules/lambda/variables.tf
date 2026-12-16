@@ -4,7 +4,7 @@ variable "region" {
 }
 
 variable "function_name" {
-  type        = string
+  type        = list(string)
   description = "Function name"
 }
 
@@ -14,8 +14,8 @@ variable "lambda_role_arn" {
 }
 
 variable "container_image_uri" {
-  type        = string
-  description = "ECR Image URI (e.g. 881050426069.dkr.ecr.ap-southeast-1.amazonaws.com/backend:latest)"
+  type        = map(string)
+  description = "Map of function name -> ECR image URI (e.g., { frontend = \".../frontend:tag\", backend = \".../backend:tag\" })"
 }
 
 variable "cors_origins" {
