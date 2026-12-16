@@ -108,3 +108,17 @@ backend kubernetes_api
     server m1 192.168.1.11:6443 check inter 5000 fall 3 rise 2
     server m2 192.168.1.12:6443 check inter 5000 fall 3 rise 2
     server m3 192.168.1.13:6443 check inter 5000 fall 3 rise 2
+
+# =====================================================================
+# 4. HANDLE HTTPS COMMON SERVICE (Port 443)
+# =====================================================================
+frontend common_https_in
+    bind :443 ssl crt /etc/haproxy/server.pem
+    mode http
+    default_backend common_http_backend
+
+backend common_http_backend
+    mode http
+    balance source
+
+    server vw 192.168.1.8:80 check
