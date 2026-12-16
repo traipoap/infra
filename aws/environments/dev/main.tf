@@ -1,3 +1,12 @@
+module "vpc" {
+  source = "../../modules/vpc"
+
+  vpc_name   = var.vpc_name
+  cidr_block = var.cidr_block
+  subnet     = var.subnet
+  gateway    = var.gateway
+}
+
 # Global region
 module "iam" {
   source = "../../modules/iam"
@@ -8,9 +17,9 @@ module "iam" {
 module "ecr" {
   source = "../../modules/ecr"
 
-  region          = "ap-southeast-1"
-  repository_name = var.repository_name
-  force_destroy   = false
+  region        = var.aws_region
+  ecr_name      = var.ecr_name
+  force_destroy = true
 }
 
 module "acm" {
@@ -25,7 +34,7 @@ module "acm" {
 module "s3" {
   source = "../../modules/s3"
 
-  region              = "ap-southeast-7"
+  region              = var.aws_region
   bucket_name         = var.bucket_name
   force_destroy       = false
   s3_distribution_arn = module.cloudfront.distribution_arn
@@ -49,13 +58,15 @@ module "cloudfront" {
 module "lambda" {
   source = "../../modules/lambda"
 
-  region              = "ap-southeast-1"
+  region              = var.aws_region
   function_name       = var.function_name
   lambda_role_arn     = module.iam.lambda_role_arn
-  container_image_uri = var.container_image_uri
+  container_image_uri = "${module.ecr.ecr_repository_urls[var.function_name]}:latest"
   cors_origins        = var.cors_origins
   jwt_secret          = var.jwt_secret
   database_path       = var.database_path
   quickwit_url        = var.quickwit_url
   base_path           = var.base_path
+  memory_size         = var.memory_size
+  timeout             = var.timeout
 }

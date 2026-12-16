@@ -1,5 +1,5 @@
 variable "region" {
-  type    = string
+  type        = string
   description = "Region for this project"
 }
 
@@ -24,7 +24,7 @@ variable "cors_origins" {
 }
 
 variable "jwt_secret" {
-  type      = string
+  type        = string
   description = "JWT for Backend"
 }
 
@@ -34,11 +34,23 @@ variable "database_path" {
 }
 
 variable "quickwit_url" {
-  type        = string
-  default     = "The backend app use to access to searcher"
+  type    = string
+  default = "The backend app use to access to searcher"
 }
 
 variable "base_path" {
   type        = string
   description = "Base path for the Lambda function"
+}
+
+variable "memory_size" {
+  type        = number
+  default     = 128
+  description = "Lambda function memory allocation in MB (multiple of 64, 128-10240)"
+}
+
+variable "timeout" {
+  type        = number
+  default     = 10
+  description = "Lambda function timeout in seconds (max 900)"
 }

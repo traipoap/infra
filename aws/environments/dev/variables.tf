@@ -32,14 +32,28 @@ variable "role_name" {
   description = "Application name used for IAM roles and resource naming"
 }
 
-# ECR
-variable "repository_name" {
-  type = string
+# VPC
+variable "vpc_name" {
+  type        = string
+  description = "Virtual Private Cloud name"
+}
+variable "cidr_block" {
+  type        = list(string)
+  description = "Classless Inter-Domain Routing block"
+}
+variable "subnet" {
+  type        = list(string)
+  description = "Subnetwork"
+}
+variable "gateway" {
+  type        = string
+  description = "Gateway for internet access"
 }
 
-variable "container_image_uri" {
-  type        = string
-  description = "ECR image URI of the container to deploy (e.g., 881050426069.dkr.ecr.ap-southeast-1.amazonaws.com/backend:latest)"
+# ECR
+variable "ecr_name" {
+  type        = list(string)
+  description = "List of ECR repository names to create (one repository per name)"
 }
 
 # ACM
@@ -107,4 +121,16 @@ variable "quickwit_url" {
 variable "base_path" {
   type        = string
   description = "Base path for the Lambda function"
+}
+
+variable "memory_size" {
+  type        = number
+  default     = 128
+  description = "Lambda function memory allocation in MB (multiple of 64, 128-10240)"
+}
+
+variable "timeout" {
+  type        = number
+  default     = 10
+  description = "Lambda function timeout in seconds (max 900)"
 }

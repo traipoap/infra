@@ -1,11 +1,11 @@
 variable "region" {
-  type    = string
+  type        = string
   description = "Region for this project"
 }
 
-variable "repository_name" {
-  type        = string
-  description = "Private Repository name"
+variable "ecr_name" {
+  type        = list(string)
+  description = "List of private ECR repository names to create (one repository per name)"
 }
 
 variable "image_mutability" {
