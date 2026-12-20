@@ -4,43 +4,59 @@
 #   1+2  Prepare every node: cgroup v2 check, swap off, kernel modules,
 #        sysctls, containerd 2.x wired to crun, kubelet/kubeadm/kubectl from
 #        pkgs.k8s.io + package holds (role: k8s-cluster-setup)
-#   3    kubeadm init on the FIRST control-plane node + kubeconfig + join token
-#   4    Join the worker nodes
+#   3    kubeadm init on the FIRST control-plane node, with
+#        --control-plane-endpoint = the HAProxy LB ([load_balance] group,
+#        :6443 TCP passthrough to every CP). kubeadm bakes that endpoint into
+#        the kube-public/cluster-info ConfigMap, so the join token command and
+#        every kubeconfig target the LB instead of one CP's IP.
+#   3b   Join the REMAINING control-plane nodes with --control-plane (the
+#        first CP uploaded the CP certificates; afterwards the LB fronts a
+#        real etcd/apiserver quorum instead of a single node)
+#   4    Join the worker nodes (the join command carries the LB endpoint, so
+#        workers reach the API through HAProxy and survive a CP outage)
 #
-# Requires inventory groups (see the commented block in inventory/hosts):
-#   [k8s_cluster:children]
-#   control_plane
-#   workers
+# Requires inventory groups ((rendered by terraform into inventory/hosts)):
+#   [kubernetes_cluster:children]
+#   controlplan
+#   workernode
 # NOTE: use dedicated VMs — do NOT point these at the K3s nodes; kubeadm would
 # fight K3s for kubelet/containerd/port 6443.
 #
 # No CNI is installed here — apply one before expecting nodes to become Ready
-# (e.g. via the FluxCD GitOps flow in 05, or manually with a manifest whose
-# pod CIDR matches pod_network_cidr below).
+# (e.g. via playbooks/09-cilium-cni.yml, the FluxCD GitOps flow in 05, or
+# manually with a manifest whose pod CIDR matches pod_network_cidr below).
 #
 # Usage:
 #   ansible-playbook playbooks/07-k8s-cluster-setup.yml --check   # dry run
 #   ansible-playbook playbooks/07-k8s-cluster-setup.yml
 
 - name: Phase 1 & 2 — Prepare Debian nodes & configure containerd + crun
-  hosts: k8s_cluster
+  hosts: kubernetes_cluster
   become: true
   gather_facts: true
   roles:
     - k8s-cluster-setup
 
 - name: Phase 3 — Initialize Kubernetes control plane
-  hosts: control_plane
+  hosts: controlplan
   become: true
   gather_facts: true
   vars:
     # Same first-host pattern as 01-cluster-setup.yml (hosts patterns cannot
     # index into a group, so filter with end_host instead).
-    is_first_cp: "{{ inventory_hostname == groups['control_plane'][0] }}"
+    is_first_cp: "{{ inventory_hostname == groups['controlplan'][0] }}"
     # Pod CIDR advertised to kubeadm — MUST match your CNI's default
     # (Flannel: 10.244.0.0/16, Calico: 192.168.0.0/16).
     pod_network_cidr: "10.244.0.0/16"
     k8s_cri_socket: "unix:///run/containerd/containerd.sock"
+    # API endpoint stored in the cluster: the HAProxy LB on the super-node
+    # ([load_balance]) — haproxy.cfg forwards :6443 (mode tcp) to every CP and
+    # signs nothing itself (TLS terminates at the API server, so the LB IP is
+    # added to the kube-apiserver cert SANs by --control-plane-endpoint).
+    # Falls back to the first CP when no [load_balance] host exists;
+    # override entirely with -e k8s_api_endpoint=<host>:<port>.
+    k8s_lb_host: "{{ (groups.get('load_balance', []) + [groups['controlplan'][0]]) | first }}"
+    k8s_api_endpoint: "{{ k8s_lb_host }}:6443"
   tasks:
     - name: Skip every node except the first control-plane node
       ansible.builtin.meta: end_host
@@ -54,11 +70,44 @@
         path: /etc/kubernetes/admin.conf
       register: k8s_admin_conf
 
+    # --control-plane-endpoint is only honored at init time. If a previous run
+    # initialized the cluster with a different endpoint, joining through the LB
+    # would fail TLS/discovery — stop here instead of building on it.
+    - name: Read the API endpoint recorded in the cluster (only when already initialized)
+      ansible.builtin.shell:  |
+        kubectl --kubeconfig=/etc/kubernetes/admin.conf \
+          get cm cluster-info -n kube-public \
+          -o jsonpath='{.data.kubeconfig}' |
+          grep 'server:' |
+          awk -F '//' '{print $2}'
+          
+      register: cp_endpoint_cm
+      changed_when: false
+      retries: 3
+      delay: 5
+      until: cp_endpoint_cm.rc == 0
+      when: k8s_admin_conf.stat.exists
+
+    - name: Refuse to continue when the cluster was initialized with a different endpoint
+      ansible.builtin.assert:
+        that:
+          - cp_endpoint_cm.stdout | trim == k8s_api_endpoint
+        fail_msg: >-
+          The control plane on {{ inventory_hostname }} is already initialized,
+          but its recorded API endpoint is '{{ cp_endpoint_cm.stdout | trim }}'
+          (empty = initialized without --control-plane-endpoint) while this run
+          expects '{{ k8s_api_endpoint }}'. Join commands and kubeconfigs would
+          point at the wrong address. Fix: run `kubeadm reset -f` on this node
+          (and on any joined worker), then re-run this playbook.
+        success_msg: "Cluster already uses API endpoint {{ k8s_api_endpoint }} — continuing."
+      when: k8s_admin_conf.stat.exists
+
     - name: Initialize the cluster with kubeadm
       ansible.builtin.command: >
         kubeadm init
         --cri-socket {{ k8s_cri_socket }}
         --pod-network-cidr={{ pod_network_cidr }}
+        --control-plane-endpoint={{ k8s_api_endpoint }}
       args:
         creates: /etc/kubernetes/admin.conf
       register: kubeadm_init
@@ -91,8 +140,13 @@
 
     # The command module never executes in check mode → there is no stdout
     # to store; skip both tasks there instead of failing on undefined vars.
+    # Explicit --kubeconfig on purpose: without it kubeadm falls back to the
+    # root user's ~/.kube/config, which can be a stale copy from an earlier
+    # init (old CA after a reset/re-init) → "x509: certificate signed by
+    # unknown authority". /etc/kubernetes/admin.conf is regenerated by every
+    # kubeadm init and always matches the current cluster CA.
     - name: Generate a worker join command (idempotent — safe on re-runs)
-      ansible.builtin.command: kubeadm token create --print-join-command
+      ansible.builtin.command: kubeadm token create --print-join-command --kubeconfig /etc/kubernetes/admin.conf
       register: join_cmd
       changed_when: false
       when: not ansible_check_mode
@@ -102,15 +156,66 @@
         k8s_join_command: "{{ join_cmd.stdout }} --cri-socket {{ k8s_cri_socket }}"
       when: not ansible_check_mode
 
+    # Certificate key so the OTHER control-plane nodes can join with
+    # --control-plane (Phase 3b): upload-certs stores the CP certificates in
+    # the kubeadm-certs secret in kube-system and prints the key (valid ~2h —
+    # same TTL as the bootstrap token). Explicit --kubeconfig for the same
+    # stale-~/.kube/config reason as the task above.
+    - name: Upload certificates for the additional control-plane joins
+      ansible.builtin.command: kubeadm init phase upload-certs --upload-certs --kubeconfig /etc/kubernetes/admin.conf
+      register: upload_certs
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Store the certificate key for the control-plane join play
+      ansible.builtin.set_fact:
+        k8s_certificate_key: "{{ (upload_certs.stdout ~ upload_certs.stderr) | regex_findall('[0-9a-f]{64}') | first }}"
+      when: not ansible_check_mode
+
+- name: Phase 3b — Join the remaining control-plane nodes (HA behind the LB)
+  hosts: controlplan
+  become: true
+  gather_facts: true
+  vars:
+    # Same first-host pattern as Phase 3 — the first CP initialized the
+    # cluster, so it must never re-join it.
+    is_first_cp: "{{ inventory_hostname == groups['controlplan'][0] }}"
+  tasks:
+    - name: Skip the first control-plane node
+      ansible.builtin.meta: end_host
+      when: is_first_cp
+
+    # k8s_join_command (Phase 3) already carries the LB endpoint, the
+    # discovery hash and --cri-socket; --control-plane plus the
+    # certificate-key make kubeadm pull the CP certificates from the
+    # kubeadm-certs secret instead of joining as a worker. Idempotent via
+    # `creates` — a node that already joined is never touched again.
+    - name: Join as control plane through the LB endpoint
+      ansible.builtin.command: >
+        {{ hostvars[groups['controlplan'][0]].k8s_join_command }}
+        --control-plane
+        --certificate-key {{ hostvars[groups['controlplan'][0]].k8s_certificate_key }}
+      args:
+        creates: /etc/kubernetes/kubelet.conf
+      # Skipped in --check runs and before Phase 3 has produced the facts.
+      when:
+        - not ansible_check_mode
+        - hostvars[groups['controlplan'][0]].k8s_join_command is defined
+        - hostvars[groups['controlplan'][0]].k8s_certificate_key is defined
+
 - name: Phase 4 — Join worker nodes
-  hosts: workers
+  hosts: workernode
   become: true
   gather_facts: true
   tasks:
     - name: Join worker nodes to the cluster
-      ansible.builtin.command: "{{ hostvars[groups['control_plane'][0]].k8s_join_command }}"
+      # k8s_join_command comes from `kubeadm token create --print-join-command`,
+      # which reads the endpoint from the cluster-info ConfigMap — so it carries
+      # the LB address (k8s_api_endpoint): workers talk to the API through
+      # HAProxy and their kubelet.conf survives a single CP going down.
+      ansible.builtin.command: "{{ hostvars[groups['controlplan'][0]].k8s_join_command }}"
       args:
         creates: /etc/kubernetes/kubelet.conf
       # Skipped in --check runs before the first real init (the join command
       # fact is only set by a real Phase 3 run).
-      when: hostvars[groups['control_plane'][0]].k8s_join_command is defined
+      when: hostvars[groups['controlplan'][0]].k8s_join_command is defined

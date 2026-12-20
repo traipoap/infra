@@ -1,5 +1,5 @@
 # Phase 1 & 2 — Prepare every Kubernetes node and wire containerd to crun.
-# Runs on all hosts of the k8s_cluster group (see playbooks/07-k8s-cluster-setup.yml).
+# Runs on all hosts of the kubernetes_cluster group (see playbooks/07-k8s-cluster-setup.yml).
 # Tunables: defaults/main.yml (k8s_version_minor, k8s_held_packages).
 
 - name: Verify the system runs unified cgroup v2
@@ -10,7 +10,7 @@
 
 - name: Disable swap immediately
   ansible.builtin.command: swapoff -a
-  when: ansible_swaptotal_mb > 0
+  when: ansible_facts['swaptotal_mb'] > 0
 
 - name: Remove swap entries from /etc/fstab
   ansible.builtin.replace:
@@ -57,6 +57,10 @@
       - apt-transport-https
       - libseccomp2
       - crun
+      # deb822_repository (below) requires the Python `debian` library on the
+      # TARGET — it is a documented module requirement (python3-debian), is
+      # NOT preinstalled on Debian, and the module fails without it.
+      - python3-debian
     state: present
     update_cache: true
     cache_valid_time: 3600
@@ -75,12 +79,29 @@
     dest: /etc/apt/keyrings/docker.asc
     owner: root
     group: root
+    # Docker docs: `install -m 0755 -d /etc/apt/keyrings` applies to the
+    # DIRECTORY (created above); the key file itself only gets `chmod a+r`
+    # → world-readable 0644, matching the Kubernetes keyring below.
     mode: '0644'
 
 - name: Add the Docker APT repository
-  ansible.builtin.apt_repository:
-    repo: "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian {{ ansible_distribution_release }} stable"
-    filename: docker
+  # deb822_repository keys the entry by `name` (writes
+  # /etc/apt/sources.list.d/<name>.sources) — it has no `repo`/`filename`
+  # parameter (that syntax belongs to apt_repository).
+  ansible.builtin.deb822_repository:
+    name: docker
+    types:
+      - deb
+    uris:
+      - https://download.docker.com/linux/debian
+    suites:
+      - "{{ ansible_facts['distribution_release'] }}"
+    components:
+      - stable
+    architectures:
+      # Docs use `dpkg --print-architecture`; these x86_64 nodes → amd64.
+      - amd64
+    signed_by: /etc/apt/keyrings/docker.asc
     state: present
 
 - name: Add the Kubernetes APT GPG key
@@ -92,12 +113,44 @@
     mode: '0644'
 
 - name: Add the Kubernetes APT repository
-  ansible.builtin.apt_repository:
-    repo: "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.asc] https://pkgs.k8s.io/core:/stable:/{{ k8s_version_minor }}/deb/ /"
-    filename: kubernetes
+  ansible.builtin.deb822_repository:
+    name: kubernetes
+    types:
+      - deb
+    uris:
+      - "https://pkgs.k8s.io/core:/stable:/{{ k8s_version_minor }}/deb/"
+    # pkgs.k8s.io uses the path-style suite ("/") — components must be
+    # omitted in that form (see ansible-doc deb822_repository).
+    suites:
+      - "/"
+    signed_by: /etc/apt/keyrings/kubernetes-apt-keyring.asc
     state: present
 
+- name: Remove packages that conflict with containerd.io (Docker docs prerequisite)
+  # https://docs.docker.com/engine/install/debian/ — unofficial Docker packages
+  # plus the distro `containerd`/`runc` conflict with containerd.io, which
+  # bundles its own containerd + runc. No-op on fresh nodes.
+  ansible.builtin.apt:
+    name:
+      - docker.io
+      - docker-compose
+      - docker-doc
+      - docker-buildx
+      - podman-docker
+      - containerd
+      - runc
+    state: absent
+
 - name: Install containerd.io and the Kubernetes binaries
+  # Only containerd.io from the Docker repo is needed here (the kubeadm CRI
+  # runtime). The docs' full Docker Engine set (docker-ce, docker-ce-cli,
+  # docker-buildx-plugin, docker-compose-plugin) is deliberately NOT
+  # installed — k8s nodes don't run the Docker daemon.
+  # NOTE: deliberately no cache_valid_time — the APT repos were just added
+  # and deb822_repository never refreshes the cache itself, so `apt-get
+  # update` must run even though the prerequisites task updated the cache
+  # moments ago (cache_valid_time: 3600 would skip it → "No package matching
+  # 'containerd.io' is available" on the first run).
   ansible.builtin.apt:
     name:
       - containerd.io
@@ -106,7 +159,6 @@
       - kubectl
     state: present
     update_cache: true
-    cache_valid_time: 3600
 
 - name: Hold critical runtime and cluster packages against unattended upgrades
   ansible.builtin.dpkg_selections:
