@@ -7,13 +7,17 @@ SLEEP_SECONDS=15
 LOG_DIR="logs"
 LOG_FILE="${LOG_DIR}/bootstrap-$(date '+%Y%m%d-%H%M%S').log"
 
+# Current (kubeadm) stack, in run order. The legacy K3s playbooks
+# (01-k3s-cluster-setup, 02-servicemesh, 05-gitops-bootstrap) are
+# deliberately NOT here — running them against the kubeadm nodes would
+# fight for kubelet/containerd/port 6443 (see their headers).
 PLAYBOOKS=(
   "00-prerequisites.yml"
-  "01-k3s-cluster-setup.yml"
-  "02-servicemesh.yml"
+  "07-k8s-cluster-setup.yml"
+  "09-cilium-cni.yml"
   "03-storage-networking.yml"
   "04-garage-deploy.yml"
-  "05-gitops-bootstrap.yml"
+  "06-security-hardening.yml"
 )
 
 mkdir -p "${LOG_DIR}"
