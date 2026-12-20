@@ -138,7 +138,7 @@ variable "cluster_node_specs" {
         clone_vm_id = 9100
         cpu_cores   = 2
         ram_mb      = 4098
-        ip          = 13
+        ip          = 11
         disks = [
           { datastore_id = "worker", interface = "scsi0", size = 32 }
         ]
@@ -150,7 +150,7 @@ variable "cluster_node_specs" {
         clone_vm_id = 9400
         cpu_cores   = 2
         ram_mb      = 4098
-        ip          = 11
+        ip          = 12
         disks = [
           { datastore_id = "local", interface = "scsi0", size = 32 }
         ]
@@ -162,7 +162,7 @@ variable "cluster_node_specs" {
         clone_vm_id = 9300
         cpu_cores   = 2
         ram_mb      = 4098
-        ip          = 12
+        ip          = 13
         disks = [
           { datastore_id = "local", interface = "scsi0", size = 32 }
         ]
@@ -189,7 +189,7 @@ variable "cluster_node_specs" {
         clone_vm_id = 9400
         cpu_cores   = 2
         ram_mb      = 8192
-        ip          = 23
+        ip          = 22
         disks = [
           { datastore_id = "local", interface = "scsi0", size = 32 }
         ]
@@ -201,7 +201,7 @@ variable "cluster_node_specs" {
         clone_vm_id = 9300
         cpu_cores   = 2
         ram_mb      = 8192
-        ip          = 22
+        ip          = 23
         disks = [
           { datastore_id = "local", interface = "scsi0", size = 32 }
         ]
