@@ -1,0 +1,116 @@
+#
+# Vanilla kubeadm Kubernetes cluster — a SEPARATE flow from the K3s cluster in
+# 01-cluster-setup.yml. Phases (from the original draft):
+#   1+2  Prepare every node: cgroup v2 check, swap off, kernel modules,
+#        sysctls, containerd 2.x wired to crun, kubelet/kubeadm/kubectl from
+#        pkgs.k8s.io + package holds (role: k8s-cluster-setup)
+#   3    kubeadm init on the FIRST control-plane node + kubeconfig + join token
+#   4    Join the worker nodes
+#
+# Requires inventory groups (see the commented block in inventory/hosts):
+#   [k8s_cluster:children]
+#   control_plane
+#   workers
+# NOTE: use dedicated VMs — do NOT point these at the K3s nodes; kubeadm would
+# fight K3s for kubelet/containerd/port 6443.
+#
+# No CNI is installed here — apply one before expecting nodes to become Ready
+# (e.g. via the FluxCD GitOps flow in 05, or manually with a manifest whose
+# pod CIDR matches pod_network_cidr below).
+#
+# Usage:
+#   ansible-playbook playbooks/07-k8s-cluster-setup.yml --check   # dry run
+#   ansible-playbook playbooks/07-k8s-cluster-setup.yml
+
+- name: Phase 1 & 2 — Prepare Debian nodes & configure containerd + crun
+  hosts: k8s_cluster
+  become: true
+  gather_facts: true
+  roles:
+    - k8s-cluster-setup
+
+- name: Phase 3 — Initialize Kubernetes control plane
+  hosts: control_plane
+  become: true
+  gather_facts: true
+  vars:
+    # Same first-host pattern as 01-cluster-setup.yml (hosts patterns cannot
+    # index into a group, so filter with end_host instead).
+    is_first_cp: "{{ inventory_hostname == groups['control_plane'][0] }}"
+    # Pod CIDR advertised to kubeadm — MUST match your CNI's default
+    # (Flannel: 10.244.0.0/16, Calico: 192.168.0.0/16).
+    pod_network_cidr: "10.244.0.0/16"
+    k8s_cri_socket: "unix:///run/containerd/containerd.sock"
+  tasks:
+    - name: Skip every node except the first control-plane node
+      ansible.builtin.meta: end_host
+      when: not is_first_cp
+
+    # No flush_handlers needed: the containerd restart handler from the
+    # Phase 1&2 play already flushed at the end of that play.
+
+    - name: Check whether the cluster is already initialized
+      ansible.builtin.stat:
+        path: /etc/kubernetes/admin.conf
+      register: k8s_admin_conf
+
+    - name: Initialize the cluster with kubeadm
+      ansible.builtin.command: >
+        kubeadm init
+        --cri-socket {{ k8s_cri_socket }}
+        --pod-network-cidr={{ pod_network_cidr }}
+      args:
+        creates: /etc/kubernetes/admin.conf
+      register: kubeadm_init
+
+    - name: Show kubeadm init output (first run only)
+      ansible.builtin.debug:
+        var: kubeadm_init.stdout_lines
+      when: kubeadm_init.changed
+
+    - name: Ensure the admin user's .kube directory exists
+      ansible.builtin.file:
+        path: "/home/{{ ansible_user }}/.kube"
+        state: directory
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: '0755'
+
+    # In --check mode the kubeadm init command above is skipped, so
+    # admin.conf may not exist yet — only validate this task when the
+    # cluster is already initialized (real runs always pass the first term).
+    - name: Copy admin.conf to the admin user's kubeconfig
+      ansible.builtin.copy:
+        src: /etc/kubernetes/admin.conf
+        dest: "/home/{{ ansible_user }}/.kube/config"
+        remote_src: true
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: '0600'
+      when: not ansible_check_mode or k8s_admin_conf.stat.exists
+
+    # The command module never executes in check mode → there is no stdout
+    # to store; skip both tasks there instead of failing on undefined vars.
+    - name: Generate a worker join command (idempotent — safe on re-runs)
+      ansible.builtin.command: kubeadm token create --print-join-command
+      register: join_cmd
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Store the join command for the worker play
+      ansible.builtin.set_fact:
+        k8s_join_command: "{{ join_cmd.stdout }} --cri-socket {{ k8s_cri_socket }}"
+      when: not ansible_check_mode
+
+- name: Phase 4 — Join worker nodes
+  hosts: workers
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Join worker nodes to the cluster
+      ansible.builtin.command: "{{ hostvars[groups['control_plane'][0]].k8s_join_command }}"
+      args:
+        creates: /etc/kubernetes/kubelet.conf
+      # Skipped in --check runs before the first real init (the join command
+      # fact is only set by a real Phase 3 run).
+      when: hostvars[groups['control_plane'][0]].k8s_join_command is defined

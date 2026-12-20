@@ -1,5 +1,3 @@
-# SPDX-License-Identifier: Apache-2.0
-
 # Networking
 variable "network_bridge" {
   type    = string
@@ -126,6 +124,18 @@ variable "cluster_node_specs" {
         cpu_cores   = 2
         ram_mb      = 4098
         ip          = 9
+        disks = [
+          { datastore_id = "local", interface = "scsi0", size = 32 }
+        ]
+      },
+      {
+        node_name   = "proxmox-04"
+        vm_id       = 112
+        name        = "hardening"
+        clone_vm_id = 9500
+        cpu_cores   = 2
+        ram_mb      = 4098
+        ip          = 10
         disks = [
           { datastore_id = "local", interface = "scsi0", size = 32 }
         ]

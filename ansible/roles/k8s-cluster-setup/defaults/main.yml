@@ -1,0 +1,16 @@
+# Tunables for the k8s-cluster-setup role (playbooks/07-k8s-cluster-setup.yml).
+# Note: pod_network_cidr / k8s_cri_socket live in the PLAYBOOK (Phase 3 vars),
+# because role defaults do not leak into other plays.
+
+# Kubernetes version line installed from https://pkgs.k8s.io/core:/stable:/
+# (v1.32-v1.38 verified available on 2026-12-20; v1.39+ not published yet).
+k8s_version_minor: "v1.36"
+
+# Packages held back from unattended upgrades — containerd/k8s upgrades must
+# be deliberate (see docs/security-hardening-plan.md Phase 2 reboots note).
+k8s_held_packages:
+  - crun
+  - containerd.io
+  - kubelet
+  - kubeadm
+  - kubectl

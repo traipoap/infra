@@ -1,5 +1,6 @@
 [load_balance]
 192.168.1.9 ansible_user=traipoap
+192.168.1.10 ansible_user=traipoap
 
 [k3s_masters]
 192.168.1.11 ansible_user=traipoap
@@ -11,6 +12,32 @@
 192.168.1.22 ansible_user=traipoap
 192.168.1.23 ansible_user=traipoap
 
+[k8s_cluster]
+192.168.1.10 ansible_user=traipoap
+
+# Single-node kubeadm test: .10 is also the (first) control plane.
+# Phase 3 of 07-k8s-cluster-setup.yml only runs on groups['control_plane'][0].
+[control_plane]
+192.168.1.10 ansible_user=traipoap
+
+# Empty for now — add kubeadm worker VMs here later.
+[workers]
+
 [k3s_cluster:children]
 k3s_masters
 k3s_workers
+
+# --- Vanilla kubeadm cluster (playbooks/07-k8s-cluster-setup.yml) -------------
+# Dedicated VMs ONLY — never point these at the K3s nodes above (kubeadm would
+# fight K3s for kubelet/containerd/port 6443). Uncomment and fill in the IPs
+# of the kubeadm VMs (create them in terraform/variables.tf cluster_node_specs).
+#
+# [k8s_cluster:children]
+# control_plane
+# workers
+#
+# [control_plane]
+# 192.168.1.1xx ansible_user=traipoap
+#
+# [workers]
+# 192.168.1.1xx ansible_user=traipoap
