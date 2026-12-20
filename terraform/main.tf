@@ -66,12 +66,23 @@ resource "proxmox_virtual_environment_file" "cloud_configs" {
         ssh_authorized_keys:
         ${indent(10, join("\n", [for k in var.ssh_public_keys : "\n${k}"]))}
         sudo: ALL=(ALL) NOPASSWD:ALL
+    # Disable IPv6 from first boot. bootcmd runs BEFORE the network stage, so
+    # cloud-init never acquires an IPv6 address. The persistent files below
+    # mirror ansible/playbooks/00-prerequisites.yml (same paths and content),
+    # so that playbook stays an idempotent no-op on these nodes; the GRUB
+    # ipv6.disable=1 kernel flag applies on the next reboot.
+    bootcmd:
+      - sysctl -w net.ipv6.conf.all.disable_ipv6=1
     package_update: true
     packages:
       - qemu-guest-agent
     runcmd:
       - systemctl enable qemu-guest-agent
       - systemctl start qemu-guest-agent
+      - printf '%s\n' 'net.ipv6.conf.all.disable_ipv6 = 1' 'net.ipv6.conf.default.disable_ipv6 = 1' 'net.ipv6.conf.lo.disable_ipv6 = 1' > /etc/sysctl.d/99-disable-ipv6.conf
+      - printf '%s\n' 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT ipv6.disable=1"' > /etc/default/grub.d/99-disable-ipv6.cfg
+      - update-grub
+      - sysctl --system
       - echo "done" > /tmp/cloud-config.done
     EOF
     file_name = "${each.key}.yaml"
@@ -134,6 +145,13 @@ resource "proxmox_virtual_environment_vm" "nodes" {
       domain  = "."
     }
   }
+
+  lifecycle {
+    ignore_changes = [
+      initialization[0].user_data_file_id,
+    ]
+  }
+
   depends_on = [
     proxmox_virtual_environment_file.cloud_configs
   ]

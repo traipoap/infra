@@ -127,25 +127,26 @@ variable "cluster_node_specs" {
         disks = [
           { datastore_id = "local", interface = "scsi0", size = 32 }
         ]
-      },
-      {
-        node_name   = "proxmox-04"
-        vm_id       = 112
-        name        = "hardening"
-        clone_vm_id = 9500
-        cpu_cores   = 2
-        ram_mb      = 4098
-        ip          = 10
-        disks = [
-          { datastore_id = "local", interface = "scsi0", size = 32 }
-        ]
       }
     ]
     master = [
+
+      {
+        node_name   = "proxmox-01"
+        vm_id       = 213
+        name        = "controlplan-01"
+        clone_vm_id = 9100
+        cpu_cores   = 2
+        ram_mb      = 4098
+        ip          = 13
+        disks = [
+          { datastore_id = "worker", interface = "scsi0", size = 32 }
+        ]
+      },
       {
         node_name   = "proxmox-02"
         vm_id       = 211
-        name        = "controlplan-1"
+        name        = "controlplan-02"
         clone_vm_id = 9400
         cpu_cores   = 2
         ram_mb      = 4098
@@ -157,25 +158,13 @@ variable "cluster_node_specs" {
       {
         node_name   = "proxmox-03"
         vm_id       = 212
-        name        = "controlplan-2"
+        name        = "controlplan-03"
         clone_vm_id = 9300
         cpu_cores   = 2
         ram_mb      = 4098
         ip          = 12
         disks = [
           { datastore_id = "local", interface = "scsi0", size = 32 }
-        ]
-      },
-      {
-        node_name   = "proxmox-01"
-        vm_id       = 213
-        name        = "controlplan-3"
-        clone_vm_id = 9100
-        cpu_cores   = 2
-        ram_mb      = 4098
-        ip          = 13
-        disks = [
-          { datastore_id = "worker", interface = "scsi0", size = 32 }
         ]
       }
     ]
@@ -184,7 +173,7 @@ variable "cluster_node_specs" {
       {
         node_name   = "proxmox-01"
         vm_id       = 221
-        name        = "worker-1"
+        name        = "workernode-01"
         clone_vm_id = 9100
         cpu_cores   = 2
         ram_mb      = 8192
@@ -194,25 +183,25 @@ variable "cluster_node_specs" {
         ]
       },
       {
-        node_name   = "proxmox-03"
-        vm_id       = 222
-        name        = "worker-2"
-        clone_vm_id = 9300
+        node_name   = "proxmox-02"
+        vm_id       = 223
+        name        = "workernode-02"
+        clone_vm_id = 9400
         cpu_cores   = 2
         ram_mb      = 8192
-        ip          = 22
+        ip          = 23
         disks = [
           { datastore_id = "local", interface = "scsi0", size = 32 }
         ]
       },
       {
-        node_name   = "proxmox-02"
-        vm_id       = 223
-        name        = "worker-3"
-        clone_vm_id = 9400
+        node_name   = "proxmox-03"
+        vm_id       = 222
+        name        = "workernode-03"
+        clone_vm_id = 9300
         cpu_cores   = 2
         ram_mb      = 8192
-        ip          = 23
+        ip          = 22
         disks = [
           { datastore_id = "local", interface = "scsi0", size = 32 }
         ]

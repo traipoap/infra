@@ -3,16 +3,16 @@
 ${ ip } ansible_user=${ ssh_username }
 %{ endfor ~}
 
-[k3s_masters]
+[controlplan]
 %{ for ip in master_nodes ~}
 ${ ip } ansible_user=${ ssh_username }
 %{ endfor ~}
 
-[k3s_workers]
+[workernode]
 %{ for ip in worker_nodes ~}
 ${ ip } ansible_user=${ ssh_username }
 %{ endfor ~}
 
-[k3s_cluster:children]
-k3s_masters
-k3s_workers
+[kubernetes_cluster:children]
+controlplan
+workernode
