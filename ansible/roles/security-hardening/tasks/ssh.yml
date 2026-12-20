@@ -1,0 +1,77 @@
+# Phase 1 — User & SSH hardening (guide steps 1-2).
+# Debian 12 ships 'Include /etc/ssh/sshd_config.d/*.conf' in sshd_config, so we
+# use a drop-in file instead of editing /etc/ssh/sshd_config directly
+# (safer, and trivially reversible: delete the drop-in + restart ssh).
+
+- name: Check that sshd_config includes the sshd_config.d drop-in directory
+  ansible.builtin.command: >-
+    grep -Eq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf'
+    /etc/ssh/sshd_config
+  register: sshd_include_check
+  changed_when: false
+  failed_when: false
+  # Read-only probe — later tasks depend on it, so it must also run in --check mode.
+  check_mode: false
+
+- name: Fail if the drop-in include is missing
+  ansible.builtin.fail:
+    msg: >-
+      /etc/ssh/sshd_config on {{ inventory_hostname }} has no
+      'Include /etc/ssh/sshd_config.d/*.conf' line — a drop-in file would
+      never be read. Restore the include line first (Debian 12 default).
+  when: sshd_include_check.rc != 0
+
+- name: Ensure /etc/ssh/sshd_config.d exists
+  ansible.builtin.file:
+    path: /etc/ssh/sshd_config.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# Safety net before disabling password auth: the admin account must already
+# have a key on THIS node, otherwise we lock ourselves out (plan §0, §7).
+- name: Inspect admin user's authorized_keys
+  ansible.builtin.stat:
+    path: "/home/{{ security_admin_user }}/.ssh/authorized_keys"
+  register: admin_authorized_keys
+  when: security_ssh_disable_password_auth
+
+- name: Refuse to disable password auth without an SSH key on this node
+  ansible.builtin.assert:
+    that:
+      - admin_authorized_keys.stat.exists
+      - admin_authorized_keys.stat.size | default(0) > 0
+    fail_msg: >-
+      /home/{{ security_admin_user }}/.ssh/authorized_keys is missing or empty
+      on {{ inventory_hostname }}. Seed the key first (ssh-copy-id) or set
+      security_ssh_disable_password_auth=false — disabling password auth
+      without a key will lock you out.
+  when: security_ssh_disable_password_auth
+
+# Guide step 1: the non-root admin account must have sudo.
+- name: List groups of the admin user
+  ansible.builtin.command: "id -nG {{ security_admin_user }}"
+  register: admin_user_groups
+  changed_when: false
+  # Read-only probe — the assert below needs its output even in --check mode.
+  check_mode: false
+
+- name: Assert admin user belongs to the sudo group
+  ansible.builtin.assert:
+    that:
+      - "'sudo' in admin_user_groups.stdout.split()"
+    fail_msg: >-
+      User {{ security_admin_user }} is not in the sudo group on
+      {{ inventory_hostname }}. Add it first (usermod -aG sudo {{ security_admin_user }}).
+  when: security_ssh_hardening_enabled
+
+- name: Deploy sshd hardening drop-in (50-hardening.conf)
+  ansible.builtin.template:
+    src: 50-hardening.conf.j2
+    dest: /etc/ssh/sshd_config.d/50-hardening.conf
+    owner: root
+    group: root
+    mode: '0644'
+    backup: true
+  notify: Restart sshd (validated)

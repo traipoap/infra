@@ -1,0 +1,32 @@
+# Phase-based security hardening. Each phase has its own toggle in
+# defaults/main.yml / group_vars/all.yml so things can be rolled back one
+# at a time. Rollout order and safety nets: docs/security-hardening-plan.md.
+
+- name: Include Phase 1 — SSH hardening
+  ansible.builtin.include_tasks: ssh.yml
+  when: security_ssh_hardening_enabled
+
+- name: Include Phase 2 — Automatic security updates
+  ansible.builtin.include_tasks: updates.yml
+  when: security_unattended_upgrades_enabled
+
+- name: Include Phase 3 — Fail2ban
+  ansible.builtin.include_tasks: fail2ban.yml
+  when: security_fail2ban_enabled
+
+- name: Include Phase 4 — UFW firewall (riskiest phase — pilot first)
+  ansible.builtin.include_tasks: firewall.yml
+  when: security_firewall_enabled
+
+- name: Include Phase 5 — Kernel & sysctl hardening (optional)
+  ansible.builtin.include_tasks: sysctl.yml
+  when: security_sysctl_hardening_enabled
+
+- name: Show hardening phase summary for this host
+  ansible.builtin.debug:
+    msg:
+      - "ssh_hardening:       {{ security_ssh_hardening_enabled }}"
+      - "unattended_upgrades: {{ security_unattended_upgrades_enabled }}"
+      - "fail2ban:            {{ security_fail2ban_enabled }}"
+      - "firewall (ufw):      {{ security_firewall_enabled }}"
+      - "sysctl:              {{ security_sysctl_hardening_enabled }}"

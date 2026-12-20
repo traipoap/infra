@@ -1,0 +1,39 @@
+# Inbound firewall matrix for the super-node (HAProxy + NFS + Garage + syslog).
+# NFS note: rpcbind/mountd negotiate random ports — only 2049 + rpcbind (111)
+# are opened here. If direct mounts fail, pin mountd ports in /etc/nfs.conf
+# (plan §Phase 4, §7).
+
+security_ufw_forward_policy: DROP
+
+security_firewall_inbound_rules:
+  - port: "6443"
+    proto: tcp
+    comment: Kubernetes API server
+  - port: "443"
+    proto: tcp
+    comment: HAProxy L7 load balancer
+  - port: "80"
+    proto: tcp
+    comment: HAProxy L7 load balancer
+  - port: "8080"
+    proto: tcp
+    admin_only: true    # one rule per admin subnet (lab LAN + Tailscale)
+    comment: HAProxy stats (admin subnets only)
+  - port: "2049"
+    proto: tcp
+    comment: NFS
+  - port: "111"
+    proto: tcp
+    comment: rpcbind
+  - port: "111"
+    proto: udp
+    comment: rpcbind
+  - port: "3900"
+    proto: tcp
+    comment: Garage S3 API
+  - port: "514"
+    proto: tcp
+    comment: syslog relay (TCP)
+  - port: "514"
+    proto: udp
+    comment: syslog relay (UDP)

@@ -1,0 +1,122 @@
+# Phase 4 — UFW firewall (guide step 3). THE RISKIEST PHASE.
+#
+# Order matters: install -> default deny incoming -> allow SSH FIRST ->
+# group-specific rules -> enable. Never enable before SSH is allowed.
+#
+# K3s note: UFW's default FORWARD policy is DROP, which breaks Flannel
+# pod-to-pod traffic across nodes. group_vars/k3s_*.yml therefore set
+# security_ufw_forward_policy=ACCEPT (applied to /etc/default/ufw below).
+#
+# Pilot on one node first, then verify the cluster before expanding:
+#   ansible-playbook playbooks/06-security-hardening.yml --limit 192.168.1.21
+#   kubectl get nodes -o wide
+# Rollback on a broken node:  ufw disable
+
+- name: Install ufw
+  ansible.builtin.apt:
+    name: ufw
+    state: present
+    cache_valid_time: 3600
+
+# /etc/default/ufw is created by the ufw package. In --check mode the package
+# above is not really installed, so the file does not exist yet — guard the
+# lineinfile (real run installs the package first, so the file is present).
+- name: Check whether /etc/default/ufw exists
+  ansible.builtin.stat:
+    path: /etc/default/ufw
+  register: ufw_defaults_file
+
+- name: Record whether ufw is installed on this host
+  ansible.builtin.set_fact:
+    ufw_installed: "{{ ufw_defaults_file.stat.exists }}"
+    # The ufw package ships both /etc/default/ufw and the /usr/sbin/ufw binary,
+    # so the file is a reliable install marker. In --check mode the apt task
+    # above does not really install, so every community.general.ufw task below
+    # is guarded with this flag (a real run always has it true).
+
+- name: Set UFW FORWARD policy in /etc/default/ufw
+  ansible.builtin.lineinfile:
+    path: /etc/default/ufw
+    regexp: '^DEFAULT_FORWARD_POLICY='
+    line: 'DEFAULT_FORWARD_POLICY="{{ security_ufw_forward_policy }}"'
+    owner: root
+    group: root
+    mode: '0644'
+    backup: true
+  when: ufw_installed
+
+- name: Set UFW default policies (deny incoming, allow outgoing)
+  # The module's `default` only takes allow/deny/reject — the direction is a
+  # separate parameter (community.general.ufw: direction).
+  community.general.ufw:
+    default: "{{ item.default }}"
+    direction: "{{ item.direction }}"
+  loop:
+    - {default: deny, direction: incoming}
+    - {default: allow, direction: outgoing}
+  loop_control:
+    label: "{{ item.direction }}: {{ item.default }}"
+  when: ufw_installed
+
+# Always allow SSH before anything else — enabling the firewall without this
+# locks you out immediately. One rule per admin subnet (lab LAN + Tailscale).
+- name: Allow SSH from the admin subnets
+  community.general.ufw:
+    rule: allow
+    port: "{{ security_ssh_port }}"
+    proto: tcp
+    from_ip: "{{ item }}"
+    comment: "SSH from {{ item }}"
+  loop: "{{ security_admin_subnets }}"
+  loop_control:
+    label: "{{ item }}"
+  when: ufw_installed
+
+# Inbound rules come in two flavors (see group_vars/*.yml):
+#   - open:        no `admin_only` attribute → reachable from anywhere
+#   - admin_only:  `admin_only: true` → one allow rule per admin subnet
+- name: Allow group-specific inbound rules (open to any source)
+  community.general.ufw:
+    rule: allow
+    port: "{{ item.port }}"
+    proto: "{{ item.proto | default('tcp') }}"
+    from_ip: "{{ item.from_ip | default(omit) }}"
+    comment: "{{ item.comment | default(omit) }}"
+  loop: "{{ security_firewall_inbound_rules | rejectattr('admin_only', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.port }}/{{ item.proto | default('tcp') }}{{ ' from ' ~ item.from_ip if item.from_ip is defined else '' }}"
+  when:
+    - ufw_installed
+    - security_firewall_inbound_rules | rejectattr('admin_only', 'defined') | list | length > 0
+
+- name: Allow group-specific inbound rules (admin subnets only)
+  community.general.ufw:
+    rule: allow
+    port: "{{ item.0.port }}"
+    proto: "{{ item.0.proto | default('tcp') }}"
+    from_ip: "{{ item.1 }}"
+    comment: "{{ item.0.comment | default(omit) }}"
+  loop: "{{ security_firewall_inbound_rules | selectattr('admin_only', 'defined') | list | product(security_admin_subnets) | list }}"
+  loop_control:
+    label: "{{ item.0.port }}/{{ item.0.proto | default('tcp') }} from {{ item.1 }}"
+  when:
+    - ufw_installed
+    - security_firewall_inbound_rules | selectattr('admin_only', 'defined') | list | length > 0
+
+# Only needed when services are exposed directly via NodePort instead of
+# HAProxy/Istio (plan §8 item 2) — off by default.
+- name: Allow Kubernetes NodePort range on workers (opt-in)
+  community.general.ufw:
+    rule: allow
+    port: "30000:32767"
+    proto: tcp
+    comment: Kubernetes NodePort
+  when:
+    - ufw_installed
+    - security_firewall_open_nodeports
+    - inventory_hostname in groups.get('k3s_workers', [])
+
+- name: Enable UFW
+  community.general.ufw:
+    state: enabled
+  when: ufw_installed

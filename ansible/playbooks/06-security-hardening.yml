@@ -1,0 +1,24 @@
+#
+# Security hardening for all 7 nodes — phases per docs/security-hardening-plan.md:
+#   Phase 1  SSH hardening (drop-in, validated restart)
+#   Phase 2  Automatic security updates (unattended-upgrades, no auto-reboot)
+#   Phase 3  Fail2ban (ignoreip protects the control node)
+#   Phase 4  UFW firewall  — OFF by default, riskiest phase:
+#            enable via security_firewall_enabled=true and PILOT on one node:
+#              ansible-playbook playbooks/06-security-hardening.yml --limit 192.168.1.21
+#   Phase 5  sysctl hardening — optional, OFF by default
+#
+# Usage:
+#   ansible-playbook playbooks/06-security-hardening.yml --check --diff   # dry run
+#   ansible-playbook playbooks/06-security-hardening.yml                  # full run
+#   ansible-playbook playbooks/06-security-hardening.yml --limit <ip>     # pilot one node
+#
+# Safety net (plan §Phase 0): keep an open SSH session per node while running;
+# rollback SSH = delete /etc/ssh/sshd_config.d/50-hardening.conf + restart ssh.
+
+- name: Security hardening — all nodes
+  hosts: all
+  become: true
+  gather_facts: true
+  roles:
+    - role: security-hardening

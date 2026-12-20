@@ -1,0 +1,7 @@
+#
+# UFW firewall PILOT node (plan §Phase 4): enable the firewall on this node
+# only, before expanding to the rest of the cluster. host_vars has higher
+# precedence than group_vars/all.yml (where it stays false).
+# After a successful pilot + cluster verification, remove this file and flip
+# security_firewall_enabled in group_vars/all.yml for the full rollout.
+security_firewall_enabled: true

@@ -1,0 +1,27 @@
+# Managed by Ansible — roles/security-hardening (do not edit by hand)
+# Drop-in read via 'Include /etc/ssh/sshd_config.d/*.conf' (Debian 12 default).
+# Undo: delete this file and run 'systemctl restart ssh'.
+
+PermitRootLogin {{ security_ssh_permit_root_login }}
+{% if security_ssh_disable_password_auth %}
+PasswordAuthentication no
+PubkeyAuthentication yes
+KbdInteractiveAuthentication no
+{% else %}
+# Password auth still enabled — seed SSH keys on every node first, then flip
+# security_ssh_disable_password_auth=true (see docs/security-hardening-plan.md).
+PasswordAuthentication yes
+PubkeyAuthentication yes
+{% endif %}
+MaxAuthTries 3
+MaxSessions 10
+LoginGraceTime 30
+ClientAliveInterval 300
+ClientAliveCountMax 2
+X11Forwarding no
+{% if security_ssh_allow_groups | length > 0 %}
+AllowGroups {{ security_ssh_allow_groups }}
+{% endif %}
+{% if security_ssh_allow_tcp_forwarding | length > 0 %}
+AllowTcpForwarding {{ security_ssh_allow_tcp_forwarding }}
+{% endif %}

@@ -1,0 +1,36 @@
+# Phase 3 — Fail2ban (guide step 5).
+# Debian 12 fail2ban uses the 'systemd' backend (reads journal) — no extra
+# configuration needed. We never touch jail.conf; everything goes into the
+# templated jail.local. ignoreip MUST include the Ansible control node,
+# otherwise fail2ban can ban our own automation (plan §Phase 3, §7).
+
+- name: Install fail2ban
+  ansible.builtin.apt:
+    name: fail2ban
+    state: present
+    cache_valid_time: 3600
+
+# In --check mode the package above is not really installed, so the unit does
+# not exist yet — guard everything that touches the service (real run installs
+# the package first, so the unit is present).
+- name: Find the fail2ban unit file
+  ansible.builtin.stat:
+    path: /usr/lib/systemd/system/fail2ban.service
+  register: fail2ban_unit
+
+- name: Deploy fail2ban jail.local
+  ansible.builtin.template:
+    src: jail.local.j2
+    dest: /etc/fail2ban/jail.local
+    owner: root
+    group: root
+    mode: '0644'
+    backup: true
+  notify: Restart fail2ban
+
+- name: Enable and start fail2ban
+  ansible.builtin.service:
+    name: fail2ban
+    enabled: true
+    state: started
+  when: fail2ban_unit.stat.exists

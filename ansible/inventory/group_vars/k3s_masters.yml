@@ -1,0 +1,19 @@
+# K3s nodes: Flannel/VXLAN pod traffic traverses the FORWARD chain — UFW's
+# default DROP policy would break pod-to-pod networking across nodes.
+# Keep FORWARD policy ACCEPT (plan §Phase 4 caution #1).
+
+security_ufw_forward_policy: ACCEPT
+
+security_firewall_inbound_rules:
+  - port: "6443"
+    proto: tcp
+    comment: Kubernetes API server
+  - port: "2379:2380"
+    proto: tcp
+    comment: etcd peer traffic (masters only)
+  - port: "10250"
+    proto: tcp
+    comment: kubelet API / metrics
+  - port: "8472"
+    proto: udp
+    comment: Flannel VXLAN

@@ -1,0 +1,16 @@
+# Workers do not receive 6443/etcd traffic (they connect outbound to masters;
+# UFW defaults to allow outgoing). FORWARD stays ACCEPT for Flannel.
+
+security_ufw_forward_policy: ACCEPT
+
+security_firewall_inbound_rules:
+  - port: "10250"
+    proto: tcp
+    comment: kubelet API / metrics
+  - port: "8472"
+    proto: udp
+    comment: Flannel VXLAN
+
+# NodePort 30000-32767/tcp is handled by security_firewall_open_nodeports
+# (group_vars/all.yml) — enable only if services are exposed directly via
+# NodePort instead of HAProxy/Istio (plan §8 item 2).

@@ -1,0 +1,88 @@
+# Single source of truth for every knob of the security-hardening role.
+# group_vars/all.yml overrides the central toggles per cluster; the values here
+# are the fallback defaults. See docs/security-hardening-plan.md for the
+# rollout order, risk analysis and rollback procedures.
+
+# --- Phase 0/1: SSH hardening -------------------------------------------------
+security_ssh_hardening_enabled: true
+
+# Non-root admin account that must keep working (guide step 1).
+security_admin_user: traipoap
+
+# Set to false if key-based login is NOT yet verified on every node —
+# disabling password auth without a seeded key locks you out (plan §7).
+security_ssh_disable_password_auth: true
+
+security_ssh_permit_root_login: "no"
+
+# Leave empty to keep OpenSSH defaults — enabling these too early risks
+# lockout until the cluster is stable (plan §8 item 4).
+security_ssh_allow_groups: ""
+security_ssh_allow_tcp_forwarding: ""
+
+# --- Phase 2: Automatic security updates ---------------------------------------
+security_unattended_upgrades_enabled: true
+security_apt_autoclean_interval: 7
+
+# Auto-reboot is OPT-IN and risky on K3s nodes: simultaneous reboots take the
+# whole cluster down (plan §Phase 2, §7). Recommended: manual rolling reboots.
+security_unattended_auto_reboot: false
+security_unattended_reboot_time: "02:00"
+
+# --- Phase 3: Fail2ban ----------------------------------------------------------
+security_fail2ban_enabled: true
+
+# NEVER let fail2ban ban the Ansible control node or the lab itself.
+# fail2ban: never ban the Ansible control node, the lab, or Tailscale peers.
+security_fail2ban_ignoreip:
+  - 127.0.0.1/8
+  - "::1"
+  - "192.168.1.0/24"
+  - "100.64.0.0/10"    # Tailscale CGNAT range (all tailnet node IPs live here)
+
+security_fail2ban_bantime: 1h
+security_fail2ban_findtime: 10m
+security_fail2ban_maxretry: 5
+
+# --- Phase 4: UFW firewall (riskiest phase) -------------------------------------
+# Pilot on a single node first — see inventory/host_vars/<ip>.yml (host_vars
+# overrides group_vars/all.yml, which keeps this false cluster-wide).
+security_firewall_enabled: false
+
+security_ssh_port: 22
+
+# Subnets treated as "admin": lab LAN + Tailscale (CGNAT 100.64.0.0/10 — every
+# tailnet node IP lives in this range). Used for the SSH allow rule and for
+# inbound rules marked `admin_only: true`.
+security_admin_subnets:
+  - "192.168.1.0/24"
+  - "100.64.0.0/10"
+
+# UFW sets the FORWARD chain policy from /etc/default/ufw. Flannel/VXLAN pod
+# traffic traverses FORWARD, so K3s groups override this to ACCEPT
+# (see group_vars/k3s_masters.yml and group_vars/k3s_workers.yml).
+security_ufw_forward_policy: DROP
+
+# Open the Kubernetes NodePort range 30000-32767/tcp on workers — only needed
+# when services are exposed directly via NodePort instead of HAProxy/Istio
+# (plan §8 item 2).
+security_firewall_open_nodeports: false
+
+# Per-group inbound rules live in group_vars/{load_balance,k3s_masters,k3s_workers}.yml
+security_firewall_inbound_rules: []
+
+# --- Phase 5: Kernel & sysctl hardening (optional, beyond the guide) -------------
+# Run only after Phases 1-4 are stable cluster-wide (plan §Phase 5).
+security_sysctl_hardening_enabled: false
+
+security_sysctl_settings:
+  net.ipv4.tcp_syncookies: 1
+  net.ipv4.conf.all.rp_filter: 1
+  net.ipv4.conf.all.accept_redirects: 0
+  net.ipv4.conf.all.send_redirects: 0
+  net.ipv4.icmp_echo_ignore_broadcasts: 1
+  net.ipv4.conf.all.log_martians: 1
+  # The two below may affect observability/debugging — remove if they interfere:
+  # kernel.kptr_restrict: 1
+  # kernel.dmesg_restrict: 1
+  kernel.yama.ptrace_scope: 1

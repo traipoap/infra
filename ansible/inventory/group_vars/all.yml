@@ -1,0 +1,23 @@
+# Central knobs for roles/security-hardening (docs/security-hardening-plan.md).
+# These override the role defaults in roles/security-hardening/defaults/main.yml.
+# Keep both in sync when changing values.
+
+security_admin_user: traipoap
+# Admin subnets = lab LAN + Tailscale CGNAT range (keep in sync with the role defaults)
+security_admin_subnets:
+  - "192.168.1.0/24"
+  - "100.64.0.0/10"
+
+# Phase toggles — disable one at a time to roll back (plan §3).
+security_ssh_hardening_enabled: true
+security_unattended_upgrades_enabled: true
+security_fail2ban_enabled: true
+security_firewall_enabled: true          # riskiest — pilot one node first
+security_sysctl_hardening_enabled: true  # optional — beyond guide scope
+
+# Fail2ban: never ban the Ansible control node, the lab, or Tailscale peers.
+security_fail2ban_ignoreip:
+  - 127.0.0.1/8
+  - "::1"
+  - "192.168.1.0/24"
+  - "100.64.0.0/10"    # Tailscale CGNAT range (all tailnet node IPs live here)

@@ -1,0 +1,54 @@
+# Phase 2 — Automatic security updates (guide step 4).
+# No auto-reboot by default: a kernel security update only takes effect after
+# a reboot, and reboots must stay MANUAL + ROLLING on K3s nodes (drain one
+# node at a time) — see plan §Phase 2 Option A.
+
+- name: Install unattended-upgrades and apt-listchanges
+  ansible.builtin.apt:
+    name:
+      - unattended-upgrades
+      - apt-listchanges
+    state: present
+    cache_valid_time: 3600
+
+- name: Configure apt periodic runs (20auto-upgrades)
+  ansible.builtin.template:
+    src: 20auto-upgrades.j2
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    owner: root
+    group: root
+    mode: '0644'
+    backup: true
+
+- name: Configure unattended-upgrades auto-reboot (opt-in — risky for K3s nodes)
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/52unattended-upgrades-reboot
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      // Managed by Ansible — roles/security-hardening
+      Unattended-Upgrade::Automatic-Reboot "true";
+      Unattended-Upgrade::Automatic-Reboot-Time "{{ security_unattended_reboot_time }}";
+  when: security_unattended_auto_reboot
+
+- name: Remove the auto-reboot config when auto-reboot is disabled
+  ansible.builtin.file:
+    path: /etc/apt/apt.conf.d/52unattended-upgrades-reboot
+    state: absent
+  when: not security_unattended_auto_reboot
+
+- name: Find the apt-daily-upgrades timer unit file
+  ansible.builtin.stat:
+    path: /usr/lib/systemd/system/apt-daily-upgrades.timer
+  register: apt_timer_unit
+
+# In --check mode the package above is not really installed, so the unit does
+# not exist yet — enable it only when the unit file is present (real run
+# installs the package first, so the unit is there).
+- name: Ensure the unattended-upgrades timer is enabled
+  ansible.builtin.systemd:
+    name: apt-daily-upgrades.timer
+    enabled: true
+    state: started
+  when: apt_timer_unit.stat.exists

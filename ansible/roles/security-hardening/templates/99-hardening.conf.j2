@@ -1,0 +1,4 @@
+# Managed by Ansible — roles/security-hardening (do not edit by hand)
+{% for key, value in security_sysctl_settings.items() %}
+{{ key }} = {{ value }}
+{% endfor %}
