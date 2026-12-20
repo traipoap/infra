@@ -1,5 +1,3 @@
-# SPDX-License-Identifier: Apache-2.0
-
 resource "local_file" "ansible_inventory" {
   # Resolve relative to this module so the file lands next to the config
   # regardless of the directory terraform is invoked from.

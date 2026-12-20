@@ -1,5 +1,3 @@
-# SPDX-License-Identifier: Apache-2.0
-
 # 0. Validate the user-chosen device (skipped when nfs_disk_device is empty
 #    = just export a plain directory on the root filesystem, no dedicated disk)
 - name: Check that {{ nfs_disk_device }} exists on this host

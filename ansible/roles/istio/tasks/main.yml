@@ -1,5 +1,3 @@
-# SPDX-License-Identifier: Apache-2.0
-
     - name: Download and Install Istio CLI to System Path
       shell: |
         curl -L https://istio.io/downloadIstio | ISTIO_VERSION={{ istio_version }} TARGET_ARCH=x86_64 TARGET_OS=Linux sh -

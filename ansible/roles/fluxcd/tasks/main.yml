@@ -1,5 +1,3 @@
-# SPDX-License-Identifier: Apache-2.0
-
     - name: Install Flux CLI on Master node
       shell: curl -s https://fluxcd.io/install.sh | sudo bash
       args:

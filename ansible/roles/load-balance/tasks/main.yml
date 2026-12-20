@@ -1,5 +1,3 @@
-# SPDX-License-Identifier: Apache-2.0
-
   # 1. Update and Install Core Packages
   - name: Install fundamental packages (HAProxy, NFS)
     apt:

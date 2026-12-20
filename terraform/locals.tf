@@ -1,5 +1,3 @@
-# SPDX-License-Identifier: Apache-2.0
-
 # Generate the node list from the per-role spec lists (one entry = one VM)
 locals {
   cluster_nodes = merge(
