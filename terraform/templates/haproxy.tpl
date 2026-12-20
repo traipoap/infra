@@ -45,7 +45,7 @@ backend webservers
     cookie JSESSIONID insert indirect nocache
 
 %{ for i, ip in worker_nodes ~}
-    server w${i + 1} ${ip}:80 check cookie w${i + 1}
+    server w${i + 1} ${ip}:30080 check cookie w${i + 1}
 %{ endfor ~}
 
 # =====================================================================
@@ -122,3 +122,4 @@ backend common_http_backend
     balance source
 
     server vw 192.168.1.8:80 check
+    

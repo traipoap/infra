@@ -44,9 +44,9 @@ backend webservers
     mode http
     cookie JSESSIONID insert indirect nocache
 
-    server w1 192.168.1.21:80 check cookie w1
-    server w2 192.168.1.22:80 check cookie w2
-    server w3 192.168.1.23:80 check cookie w3
+    server w1 192.168.1.21:30080 check cookie w1
+    server w2 192.168.1.22:30080 check cookie w2
+    server w3 192.168.1.23:30080 check cookie w3
 
 # =====================================================================
 # 1. HANDLE TCP SYSLOG (Port 514)
@@ -122,3 +122,4 @@ backend common_http_backend
     balance source
 
     server vw 192.168.1.8:80 check
+    
