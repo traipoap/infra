@@ -36,8 +36,8 @@ ansible/
 │   ├── group_vars/                         # must sit next to the inventory file — ansible/group_vars/ is not loaded
 │   │   ├── all.yml                             # variables shared by all nodes
 │   │   ├── load_balance.yml                      # super-node: NFS/Garage/HAProxy/syslog ports
-│   │   ├── k3s_masters.yml                       # 6443, etcd 2379-2380, 10250, 8472/udp
-│   │   └── k3s_workers.yml                        # 10250, 8472/udp, (NodePort if used)
+│   │   ├── controlplan.yml                       # 6443, etcd 2379-2380, 10250, 8472/udp
+│   │   └── workernode.yml                        # 10250, 8472/udp, (NodePort if used)
 │   └── host_vars/
 │       └── 192.168.1.10.yml                     # UFW pilot node (enable firewall on this node first)
 └── roles/security-hardening/
@@ -114,7 +114,7 @@ X11Forwarding no
   ```
 - **Decide on reboots:** unattended-upgrades has no auto-reboot by default → kernel security updates will not take effect until you reboot yourself
   - Option A (recommended for the lab): no auto-reboot — manual monthly rolling reboots (drain one node at a time)
-  - Option B: set `Unattended-Upgrade::Automatic-Reboot "true"` + a time — **careful with K3s nodes** (simultaneous reboot = cluster down) → if used, reboot one node at a time via a separate playbook, or use schedules that do not collide
+  - Option B: set `Unattended-Upgrade::Automatic-Reboot "true"` + a time — **careful with cluster nodes** (simultaneous reboot = cluster down) → if used, reboot one node at a time via a separate playbook, or use schedules that do not collide
 
 ### Phase 3 — Fail2ban (guide step 5)
 
@@ -146,13 +146,13 @@ enabled = true
 |---|---|---|
 | All nodes | `22/tcp` (from admin subnets: lab LAN `192.168.1.0/24` + Tailscale CGNAT `100.64.0.0/10`) | **must allow before enabling, always** |
 | All nodes | all outgoing | `ufw default allow outgoing` |
-| masters (`.11–.13`) | `6443/tcp` (K3s API), `2379-2380/tcp` (etcd peer), `10250/tcp` (kubelet), `8472/udp` (Flannel VXLAN) | etcd on masters only |
+| masters (`.11–.13`) | `6443/tcp` (Kubernetes API), `2379-2380/tcp` (etcd peer), `10250/tcp` (kubelet), `8472/udp` (Cilium VXLAN) | etcd on masters only |
 | workers (`.21–.23`) | `10250/tcp`, `8472/udp`, `30000-32767/tcp` (if NodePort is used) | workers do not receive 6443/etcd from outside (outbound to masters is covered by default allow outgoing) |
 | super-node (`.9`) | `80/tcp` (L7 LB), `2049/tcp` (+`111`, mountd — see caveats), `3900/tcp` (Garage S3), `514` (syslog in), `8080` (HAProxy stats — `admin_only: true`, restricted to the admin subnets) | NFS: rpcbind/mountd use random ports → should fix ports in `/etc/nfs.conf` or accept only 2049 if clients mount directly |
 
-**K3s + UFW specific caveats (very important):**
+**Kubernetes + UFW specific caveats (very important):**
 
-1. **`DEFAULT_FORWARD_POLICY="DROP"` in `/etc/default/ufw`** — UFW sets the FORWARD chain policy to DROP, which **can break cross-node pod-to-pod networking** (K3s/Flannel traffic goes through FORWARD) → on K3s nodes it must be set to `ACCEPT` or tested very carefully
+1. **`DEFAULT_FORWARD_POLICY="DROP"` in `/etc/default/ufw`** — UFW sets the FORWARD chain policy to DROP, which **can break cross-node pod-to-pod networking** (pod-overlay traffic goes through FORWARD) → on cluster nodes it must be set to `ACCEPT` or tested very carefully
 2. **Enable order:** install → set default deny incoming → allow SSH → allow group ports → `ufw --force enable` — never enable before allowing SSH
 3. **Pilot first:** enable on a single worker-1 → check the cluster before expanding:
    ```bash
@@ -178,7 +178,7 @@ kernel.dmesg_restrict = 1         # may affect debugging — opt-in
 kernel.yama.ptrace_scope = 1
 ```
 
-Do this phase after Phases 1–4 are stable, and test that it does not affect K3s/Flannel performance
+Do this phase after Phases 1–4 are stable, and test that it does not affect CNI/pod-network performance
 
 ### Phase 6 — Verify + documentation
 

@@ -58,8 +58,8 @@ security_admin_subnets:
   - "192.168.1.0/24"
   - "100.64.0.0/10"
 
-# UFW sets the FORWARD chain policy from /etc/default/ufw. Flannel/VXLAN pod
-# traffic traverses FORWARD, so K3s groups override this to ACCEPT
+# UFW sets the FORWARD chain policy from /etc/default/ufw. CNI (Cilium) VXLAN
+# pod traffic traverses FORWARD, so the cluster groups override this to ACCEPT
 # (see group_vars/controlplan.yml and group_vars/workernode.yml).
 security_ufw_forward_policy: DROP
 
