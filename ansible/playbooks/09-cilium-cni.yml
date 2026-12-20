@@ -1,0 +1,210 @@
+#
+# Cilium CNI for the vanilla kubeadm cluster from 07-k8s-cluster-setup.yml —
+# the step 07's header defers ("No CNI is installed here — apply one before
+# expecting nodes to become Ready"). Until a CNI exists every node stays
+# NotReady and coredns stays Pending.
+#
+# Method — the documented DEFAULT quick installation (docs.cilium.io →
+# Getting Started → Cilium Quick Installation → Install the Cilium CLI):
+#   1. install cilium-cli on the FIRST control-plane node (checksum-verified
+#      GitHub release tarball unpacked into /usr/local/bin)
+#   2. `cilium install` — cilium-cli embeds Helm, so no separate Helm setup
+#      is needed; all Cilium state lives in Kubernetes CRDs
+#   3. `cilium status --wait` — the documented validation step
+#   4. `cilium hubble enable --ui` — Hubble Relay + Hubble UI on top of the
+#      healthy CNI (skip with -e hubble_enabled=false). The chart's certgen
+#      Job self-signs the Hubble TLS certs; reach the UI afterwards with
+#      `cilium hubble ui` on this node (or `cilium hubble port-forward`).
+#
+# One deliberate deviation from a bare `cilium install`: --set
+# ipam.mode=kubernetes makes Cilium allocate pod IPs from the per-node
+# spec.podCIDRs that kubeadm carved out of --pod-network-cidr=10.244.0.0/16
+# (verified present on every node), so the CNI's pod range matches 07's
+# pod_network_cidr instead of Cilium falling back to its own IPAM pool.
+# kube-proxy is left in place (no kube-proxy replacement), matching the
+# default installation.
+#
+# Wire requirements: the default VXLAN overlay carries pod traffic over
+# UDP/8472 between nodes — the same port the firewall rules in
+# inventory/group_vars already open for the CNI overlay (security-hardening).
+#
+# Idempotent: the CLI binary is only downloaded when /usr/local/bin/cilium
+# is missing, and `cilium install` only runs while the cilium DaemonSet is
+# absent. Re-running on a healthy cluster just re-validates.
+#
+# Tunables:
+#   cilium_version — empty (default) lets cilium-cli auto-pick the newest
+#     Cilium release compatible with the cluster's Kubernetes version (the
+#     documented "best configuration possible" behavior). Pin for
+#     reproducibility, e.g. -e cilium_version=1.20.6 (docs.stable as of
+#     2026-12-20).
+#   hubble_enabled — true (default): run `cilium hubble enable --ui` once
+#     the CNI is healthy. Idempotent: skipped when the hubble-relay and
+#     hubble-ui Deployments already exist.
+#
+# Usage:
+#   ansible-playbook playbooks/09-cilium-cni.yml --check   # dry run
+#   ansible-playbook playbooks/09-cilium-cni.yml
+#
+- name: Install the Cilium CNI (documented default quick-install flow)
+  hosts: controlplan
+  become: true
+  gather_facts: true
+  vars:
+    # Same first-host pattern as 07-k8s-cluster-setup.yml — the CNI is a
+    # cluster-wide concern, so a single admin node is enough.
+    is_first_cp: "{{ inventory_hostname == groups['controlplan'][0] }}"
+    # Empty = let cilium-cli auto-detect the Cilium version (see header).
+    # Pin with -e cilium_version=X.Y.Z for reproducible runs.
+    cilium_version: ""
+    # Enable Hubble Relay + Hubble UI after the CNI is healthy (see header).
+    hubble_enabled: true
+  tasks:
+    - name: Skip every node except the first control-plane node
+      ansible.builtin.meta: end_host
+      when: not is_first_cp
+
+    - name: Check whether cilium-cli is already installed
+      ansible.builtin.stat:
+        path: /usr/local/bin/cilium
+      register: cilium_bin
+
+    # Documented Linux procedure (Getting Started → Install the Cilium CLI):
+    # resolve the current stable CLI version, fetch the release tarball plus
+    # its checksum, verify, and unpack into /usr/local/bin. Done in a scratch
+    # dir so the tarballs never land in root's home. Needs bash for the
+    # {,.sha256sum} brace expansion (the shell module defaults to /bin/sh).
+    - name: Install cilium-cli (checksum-verified GitHub release)
+      ansible.builtin.shell: |
+        set -eu
+        SCRATCH=$(mktemp -d)
+        cd "$SCRATCH"
+        CILIUM_CLI_VERSION=$(curl -sf https://raw.githubusercontent.com/cilium/cilium-cli/main/stable.txt)
+        CLI_ARCH=amd64
+        if [ "$(uname --machine)" = "aarch64" ]; then CLI_ARCH=arm64; fi
+        curl -L --fail --remote-name-all "https://github.com/cilium/cilium-cli/releases/download/${CILIUM_CLI_VERSION}/cilium-linux-${CLI_ARCH}.tar.gz"{,.sha256sum}
+        sha256sum --check "cilium-linux-${CLI_ARCH}.tar.gz.sha256sum"
+        tar xzvfC "cilium-linux-${CLI_ARCH}.tar.gz" /usr/local/bin
+        cd /
+        rm -rf "$SCRATCH"
+      args:
+        executable: /bin/bash
+      when:
+        - not ansible_check_mode
+        - not cilium_bin.stat.exists
+
+    # cilium-cli and kubectl both honor KUBECONFIG; point them at the CP's
+    # admin kubeconfig explicitly — never rely on ~/.kube/config (see the
+    # stale-kubeconfig comment in 07-k8s-cluster-setup.yml).
+    - name: Check whether Cilium is already deployed in the cluster
+      ansible.builtin.command: kubectl get ds cilium -n kube-system
+      environment:
+        KUBECONFIG: /etc/kubernetes/admin.conf
+      register: cilium_ds
+      changed_when: false
+      # A non-zero rc simply means "not installed yet" — never fail here.
+      failed_when: false
+
+    - name: Install Cilium (default flow + kubeadm pod-CIDR IPAM)
+      ansible.builtin.command: >
+        cilium install
+        --set ipam.mode=kubernetes
+        {{ '--version ' ~ cilium_version if cilium_version | length > 0 else '' }}
+      environment:
+        KUBECONFIG: /etc/kubernetes/admin.conf
+      register: cilium_install
+      # In --check mode the probe above never ran (no rc to inspect); on a
+      # cluster that already has Cilium this is a skip.
+      when: cilium_ds.rc is defined and cilium_ds.rc != 0
+
+    - name: Show the cilium install output (first run only)
+      ansible.builtin.debug:
+        var: cilium_install.stdout_lines
+      when: cilium_install is changed
+
+    - name: Wait until Cilium reports healthy (documented validation step)
+      ansible.builtin.command: cilium status --wait
+      environment:
+        KUBECONFIG: /etc/kubernetes/admin.conf
+      register: cilium_status
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Show the cilium status output
+      ansible.builtin.debug:
+        var: cilium_status.stdout_lines
+      when: cilium_status.stdout_lines is defined
+
+    # Hubble observability + UI (the docs' next step after the CNI is up).
+    # Probe: both Deployments existing means Hubble (with UI) is already on —
+    # a previous bare `cilium hubble enable` (relay only, no UI) fails the
+    # probe on hubble-ui and gets upgraded here.
+    - name: Check whether Hubble with UI is already enabled
+      ansible.builtin.command: kubectl get deploy hubble-relay hubble-ui -n kube-system
+      environment:
+        KUBECONFIG: /etc/kubernetes/admin.conf
+      register: hubble_deploy
+      changed_when: false
+      # A non-zero rc simply means "not (fully) enabled yet" — never fail here.
+      failed_when: false
+
+    - name: Enable Hubble observability with the UI
+      ansible.builtin.command: cilium hubble enable --ui
+      environment:
+        KUBECONFIG: /etc/kubernetes/admin.conf
+      register: hubble_enable
+      when:
+        - hubble_enabled
+        - not ansible_check_mode
+        - hubble_deploy.rc is defined and hubble_deploy.rc != 0
+
+    - name: Show the hubble enable output (first run only)
+      ansible.builtin.debug:
+        var: hubble_enable.stdout_lines
+      when: hubble_enable is changed
+
+    # `cilium hubble` has no status subcommand — `cilium status` carries the
+    # Hubble Relay line; grep keeps the debug output to the point.
+    - name: Show the Hubble state after enabling
+      ansible.builtin.shell: cilium status | grep -i hubble
+      environment:
+        KUBECONFIG: /etc/kubernetes/admin.conf
+      register: hubble_state
+      changed_when: false
+      when:
+        - hubble_enabled
+        - not ansible_check_mode
+
+    - name: Hubble state
+      ansible.builtin.debug:
+        var: hubble_state.stdout_lines
+      when: hubble_state.stdout_lines is defined
+
+    # With the CNI up, kubelet can start pod networking — every node should
+    # flip NotReady → Ready. Informational only: a slow rollout must not
+    # fail the run (the final node listing shows the truth either way).
+    - name: Wait for all nodes to report Ready
+      ansible.builtin.shell: |
+        kubectl get nodes --no-headers | awk '$2 != "Ready" { n++ } END { print n + 0 }'
+      environment:
+        KUBECONFIG: /etc/kubernetes/admin.conf
+      register: notready_nodes
+      until: notready_nodes.stdout | trim == "0"
+      retries: 18
+      delay: 10
+      failed_when: false
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Show the cluster state after the CNI install
+      ansible.builtin.command: kubectl get nodes -o wide
+      environment:
+        KUBECONFIG: /etc/kubernetes/admin.conf
+      register: nodes_final
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Node status
+      ansible.builtin.debug:
+        var: nodes_final.stdout_lines
+      when: nodes_final.stdout_lines is defined
