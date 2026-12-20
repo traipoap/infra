@@ -1,5 +1,5 @@
-# Workers do not receive 6443/etcd traffic (they connect outbound to masters;
-# UFW defaults to allow outgoing). FORWARD stays ACCEPT for Flannel.
+# Workers do not receive 6443/etcd traffic (they connect outbound to the control plane;
+# UFW defaults to allow outgoing). FORWARD stays ACCEPT for the CNI VXLAN overlay.
 
 security_ufw_forward_policy: ACCEPT
 
@@ -9,7 +9,7 @@ security_firewall_inbound_rules:
     comment: kubelet API / metrics
   - port: "8472"
     proto: udp
-    comment: Flannel VXLAN
+    comment: CNI VXLAN overlay (Flannel/Cilium)
 
 # NodePort 30000-32767/tcp is handled by security_firewall_open_nodeports
 # (group_vars/all.yml) — enable only if services are exposed directly via

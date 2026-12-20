@@ -114,7 +114,7 @@
   when:
     - ufw_installed
     - security_firewall_open_nodeports
-    - inventory_hostname in groups.get('k3s_workers', [])
+    - inventory_hostname in groups.get('workernode', [])
 
 - name: Enable UFW
   community.general.ufw:

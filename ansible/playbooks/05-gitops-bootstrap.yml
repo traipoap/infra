@@ -1,5 +1,9 @@
+# NOTE — legacy K3s stack: FluxCD was bootstrapped for the OLD K3s cluster.
+# The group below was renamed for inventory consistency — review before
+# running against the kubeadm cluster (kubeconfig/cluster-name differ).
+#
 - name: Install FluxCD
-  hosts: k3s_masters
+  hosts: controlplan
   become: true
 
   vars:

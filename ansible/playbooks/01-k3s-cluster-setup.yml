@@ -1,18 +1,19 @@
-- name: Deploy Lumina Super-Node (LB)
-  hosts: load_balance
-  become: true
-  roles:
-    - load-balance
-
-  handlers:
-  - name: Restart HAProxy
-    service: name=haproxy state=restarted
-
+# NOTE — legacy K3s stack (being decommissioned): the K3s plays in this file
+# were renamed to the current inventory groups (controlplan/workernode) for
+# consistency, but do NOT run them against the kubeadm cluster — K3s would
+# fight kubeadm for kubelet/containerd/port 6443. The HAProxy play on the
+# [load_balance] node lives in 00-prerequisites.yml (still generally useful).
+# For the kubeadm cluster see playbooks/07-k8s-cluster-setup.yml.
+#
 - name: Initialize K3s Server (first master) and Extract Token
-  hosts: k3s_masters
+  hosts: controlplan
   become: true
   vars:
-    is_first_master: "{{ inventory_hostname == groups['k3s_masters'][0] }}"
+    is_first_master: "{{ inventory_hostname == groups['controlplan'][0] }}"
+    # Explicit node identity for the k3s-server role — same rationale as the
+    # join play below (never trust the default-IPv4 heuristic on multi-NIC
+    # nodes). Override with k3s_node_ip=<ip> in inventory if needed.
+    k3s_node_ip: "{{ hostvars[inventory_hostname].k3s_node_ip | default(inventory_hostname) }}"
   roles:
     - runtime
     - role: k3s-server
@@ -20,12 +21,13 @@
 
   tasks:
     - name: Fetch kubeconfig from Master
+      # {{ playbook_dir }} pins the destination to playbooks/files/ no matter
+      # which cwd the playbook is launched from (play 4 reads it back).
       fetch:
         src: /etc/rancher/k3s/k3s.yaml
-        dest: files/k3s-kubeconfig.yaml
+        dest: "{{ playbook_dir }}/files/k3s-kubeconfig.yaml"
         flat: yes
       when: is_first_master
-      run_once: true
 
     - name: Read K3s Token from Master Node
       # Use slurp to read file and convert to base64 (safe and standard)
@@ -40,14 +42,8 @@
         k3s_cluster_token: "{{ master_token_encoded['content'] | b64decode | trim }}"
       when: is_first_master
 
-    - name: Debug Token
-      debug:
-        msg: "Extracted Token is {{ k3s_cluster_token }}"
-      no_log: true
-      when: is_first_master
-
 - name: Join Additional Master Nodes to the Control Plane
-  hosts: k3s_masters
+  hosts: controlplan
   become: true
   serial: 1
   vars:
@@ -57,11 +53,11 @@
     # Override with k3s_node_ip=<ip> in inventory if needed.
     k3s_node_ip: "{{ hostvars[inventory_hostname].k3s_node_ip | default(inventory_hostname) }}"
     # Every address the API can be reached at (LB + all masters) must be in the server cert.
-    k3s_api_sans: "{{ (groups.get('load_balance', []) + groups.get('k3s_masters', [])) | unique | join(',') }}"
+    k3s_api_sans: "{{ (groups.get('load_balance', []) + groups.get('controlplan', [])) | unique | join(',') }}"
   tasks:
     - name: Skip first master (already initialized)
       meta: end_host
-      when: inventory_hostname == groups['k3s_masters'][0]
+      when: inventory_hostname == groups['controlplan'][0]
 
     - name: Assert node identity is an explicit IPv4
       ansible.builtin.assert:
@@ -71,7 +67,7 @@
     - name: Read K3s Token from first master
       ansible.builtin.slurp:
         src: /var/lib/rancher/k3s/server/node-token
-      delegate_to: "{{ groups['k3s_masters'][0] }}"
+      delegate_to: "{{ groups['controlplan'][0] }}"
       register: master_token_encoded
 
     - name: Decode Token
@@ -87,6 +83,9 @@
     - name: Install and Join K3s Server to Cluster
       when: k3s_service_status.rc != 0
       block:
+        # --write-kubeconfig-mode 600 (k3s default): the kubeconfig carries
+        # cluster-admin credentials — 644 exposed them to every local user.
+        # Nothing in this flow reads it as non-root (play 1 fetches as root).
         - name: Create temporary setup script
           copy:
             dest: /tmp/k3s_server_join.sh
@@ -94,13 +93,13 @@
             content: |
               #!/bin/bash
               set -euo pipefail
-              curl -sfL https://get.k3s.io | K3S_URL=https://{{ groups['k3s_masters'][0] }}:6443 K3S_TOKEN={{ cluster_token }} sh -s - server \
+              curl -sfL https://get.k3s.io | K3S_URL=https://{{ groups['controlplan'][0] }}:6443 K3S_TOKEN={{ cluster_token }} sh -s - server \
               --node-ip={{ k3s_node_ip }} \
               --bind-address={{ k3s_node_ip }} \
               --tls-san={{ k3s_api_sans }} \
-              --write-kubeconfig-mode 644 \
+              --write-kubeconfig-mode 600 \
               --disable=traefik \
-              --disable=local-storage \
+              --disable=local-storage
 
         - name: Execute K3s Server Join
           shell: /tmp/k3s_server_join.sh
@@ -129,7 +128,7 @@
               will not clear it. From a healthy master run:
               k3s kubectl delete node {{ inventory_hostname }} and
               k3s etcd -- member list (then: k3s etcd -- member remove <ID>).
-              Also check connectivity to {{ groups['k3s_masters'][0] }}:6443 and the Cluster Token.
+              Also check connectivity to {{ groups['controlplan'][0] }}:6443 and the Cluster Token.
 
     - name: Verify K3s Server is Up and Running
       command: systemctl is-active k3s
@@ -139,21 +138,22 @@
 
     - name: Verify node registered with expected InternalIP
       ansible.builtin.command: k3s kubectl get nodes -o wide
-      delegate_to: "{{ groups['k3s_masters'][0] }}"
+      delegate_to: "{{ groups['controlplan'][0] }}"
       register: nodes_wide
       changed_when: false
       retries: 15
       delay: 10
+      # until+retries alone decide pass/fail — the inverted failed_when here
+      # was redundant and only added ambiguity about which one wins.
       until: k3s_node_ip in nodes_wide.stdout
-      failed_when: k3s_node_ip not in nodes_wide.stdout
 
 - name: Prepare Workers with Join Information
-  hosts: k3s_workers
+  hosts: workernode
   become: true
   vars:
     # Get the token we prepared in the previous step
-    cluster_token: "{{ hostvars[groups['k3s_masters'][0]]['k3s_cluster_token'] }}"
-    master_ip: "{{ groups['k3s_masters'][0] }}"
+    cluster_token: "{{ hostvars[groups['controlplan'][0]]['k3s_cluster_token'] }}"
+    master_ip: "{{ groups['controlplan'][0] }}"
     # Explicit node identity for the agent (same heuristic-IP rationale as the master join)
     k3s_node_ip: "{{ hostvars[inventory_hostname].k3s_node_ip | default(inventory_hostname) }}"
   roles:
@@ -162,17 +162,26 @@
 
 - name: Replace server kubeconfig playbooks/files/k3s-kubeconfig.yaml
   hosts: localhost
+  gather_facts: false
   vars:
-    # Route kubectl traffic through the load balancer; fall back to the first master if none is defined
-    k3s_api_server: "{{ (groups['load_balance'] + groups['k3s_masters']) | first }}"
+    # Route kubectl traffic through the load balancer; fall back to the first
+    # master if none is defined (groups.get: the group may not exist).
+    k3s_api_server: "{{ (groups.get('load_balance', []) + groups['controlplan']) | first }}"
   tasks:
     - name: Replace kubeconfig content
       ansible.builtin.replace:
-        path: files/k3s-kubeconfig.yaml
+        path: "{{ playbook_dir }}/files/k3s-kubeconfig.yaml"
         regexp: "server: https://127.0.0.1:6443"
         replace: "server: https://{{ k3s_api_server }}:6443"
+    # NOTE: the next task OVERWRITES the control node's active ~/.kube/config —
+    # the k3s flow and the kubeadm flow (07/09) cannot share one kubeconfig.
+    - name: Ensure ~/.kube exists (copy does not create parent directories)
+      ansible.builtin.file:
+        path: ~/.kube
+        state: directory
+        mode: '0700'
     - name: Copy kubeconfig to local machine
       ansible.builtin.copy:
-        src: files/k3s-kubeconfig.yaml
+        src: "{{ playbook_dir }}/files/k3s-kubeconfig.yaml"
         dest: ~/.kube/config
         mode: '0600'

@@ -1,5 +1,9 @@
+# NOTE — legacy K3s stack: Istio was bootstrapped for the OLD K3s cluster.
+# The group below was renamed for inventory consistency — do NOT run this
+# against the kubeadm cluster without reworking the istio role for it.
+#
 - name: Install Istio
-  hosts: k3s_masters[0]
+  hosts: controlplan[0]
   become: true
   vars:
     istio_version: 1.30.4

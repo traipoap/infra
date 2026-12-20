@@ -1,13 +1,21 @@
     - name: Install K3s server
+      # Node identity: explicit k3s_node_ip (play 1 defines it, defaulting to
+      # the inventory host) — NOT ansible_facts.default_ipv4.address, a
+      # first-interface heuristic that returns the WRONG IP on multi-NIC nodes
+      # (that is how the LB node once joined with a bad IP; see play 2).
+      # tls-san: every address the API is reached at (LB + all masters, comma
+      # separated) belongs in the serving cert — the same list play 2 bakes
+      # into joining servers. groups.get: load_balance may not exist.
+      # kubeconfig mode 600: cluster-admin credentials, root only (play 1
+      # fetches the file as root; the KUBECONFIG line below is root's too).
       shell: |
         curl -sfL https://get.k3s.io | sh -s - server \
-          --bind-address={{ ansible_facts.default_ipv4.address }} --node-ip={{ groups['k3s_masters'][0] }} \
-          --tls-san={{ (groups['load_balance'] + groups['k3s_masters']) | first }} \
-          --write-kubeconfig-mode 644 \
+          --bind-address={{ k3s_node_ip | default(inventory_hostname) }} --node-ip={{ k3s_node_ip | default(inventory_hostname) }} \
+          --tls-san={{ (groups.get('load_balance', []) + groups['controlplan']) | join(',') }} \
+          --write-kubeconfig-mode 600 \
           --cluster-init \
           --disable=traefik \
-          --disable=local-storage \
-
+          --disable=local-storage
       args:
         creates: /usr/local/bin/k3s
 

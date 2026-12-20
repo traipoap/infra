@@ -1,51 +1,61 @@
-- name: Disable IPv6
-  hosts: all
+- name: Update and Install common tools
+  hosts: kubernetes_cluster
   become: true
   gather_facts: true
   roles:
   - common
 
-  tasks:
-    - name: 1. Set GRUB_CMDLINE_LINUX_DEFAULT in main grub file
-      ansible.builtin.lineinfile:
-        path: /etc/default/grub
-        regexp: '^GRUB_CMDLINE_LINUX_DEFAULT='
-        line: 'GRUB_CMDLINE_LINUX_DEFAULT="ipv6.disable=1"'
-        state: present
-      notify: Update GRUB
-
-    - name: 2. Override Debian Cloud Image grub.d settings
-      ansible.builtin.copy:
-        dest: /etc/default/grub.d/99-disable-ipv6.cfg
-        content: |
-          GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT ipv6.disable=1"
-        owner: root
-        group: root
-        mode: '0644'
-      notify: Update GRUB
-
-    - name: 3. Disable IPv6 immediately via sysctl (if kernel module is still active)
-      ansible.posix.sysctl:
-        name: "{{ item }}"
-        value: '1'
-        sysctl_file: /etc/sysctl.d/99-disable-ipv6.conf
-        state: present
-        reload: true
-        ignoreerrors: true
-      loop:
-        - net.ipv6.conf.all.disable_ipv6
-        - net.ipv6.conf.default.disable_ipv6
-        - net.ipv6.conf.lo.disable_ipv6
+- name: Deploy Super-Node (LB)
+  hosts: load_balance
+  become: true
+  roles:
+    - load-balance
 
   handlers:
-    - name: Update GRUB (Debian/Ubuntu/Proxmox)
-      ansible.builtin.command: update-grub
-      listen: "Update GRUB"
-      when: ansible_facts['os_family'] == "Debian"
-      changed_when: true
+  - name: Restart HAProxy
+    service: name=haproxy state=restarted
 
-    - name: Update GRUB (RHEL/CentOS/Rocky)
-      ansible.builtin.command: grub2-mkconfig -o /boot/grub2/grub.cfg
-      listen: "Update GRUB"
-      when: ansible_facts['os_family'] == "RedHat"
-      changed_when: true
+  # tasks:
+  #   - name: 1. Set GRUB_CMDLINE_LINUX_DEFAULT in main grub file
+  #     ansible.builtin.lineinfile:
+  #       path: /etc/default/grub
+  #       regexp: '^GRUB_CMDLINE_LINUX_DEFAULT='
+  #       line: 'GRUB_CMDLINE_LINUX_DEFAULT="ipv6.disable=1"'
+  #       state: present
+  #     notify: Update GRUB
+
+  #   - name: 2. Override Debian Cloud Image grub.d settings
+  #     ansible.builtin.copy:
+  #       dest: /etc/default/grub.d/99-disable-ipv6.cfg
+  #       content: |
+  #         GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT ipv6.disable=1"
+  #       owner: root
+  #       group: root
+  #       mode: '0644'
+  #     notify: Update GRUB
+
+  #   - name: 3. Disable IPv6 immediately via sysctl (if kernel module is still active)
+  #     ansible.posix.sysctl:
+  #       name: "{{ item }}"
+  #       value: '1'
+  #       sysctl_file: /etc/sysctl.d/99-disable-ipv6.conf
+  #       state: present
+  #       reload: true
+  #       ignoreerrors: true
+  #     loop:
+  #       - net.ipv6.conf.all.disable_ipv6
+  #       - net.ipv6.conf.default.disable_ipv6
+  #       - net.ipv6.conf.lo.disable_ipv6
+
+  # handlers:
+  #   - name: Update GRUB (Debian/Ubuntu/Proxmox)
+  #     ansible.builtin.command: update-grub
+  #     listen: "Update GRUB"
+  #     when: ansible_facts['os_family'] == "Debian"
+  #     changed_when: true
+
+  #   - name: Update GRUB (RHEL/CentOS/Rocky)
+  #     ansible.builtin.command: grub2-mkconfig -o /boot/grub2/grub.cfg
+  #     listen: "Update GRUB"
+  #     when: ansible_facts['os_family'] == "RedHat"
+  #     changed_when: true

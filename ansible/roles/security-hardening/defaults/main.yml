@@ -60,7 +60,7 @@ security_admin_subnets:
 
 # UFW sets the FORWARD chain policy from /etc/default/ufw. Flannel/VXLAN pod
 # traffic traverses FORWARD, so K3s groups override this to ACCEPT
-# (see group_vars/k3s_masters.yml and group_vars/k3s_workers.yml).
+# (see group_vars/controlplan.yml and group_vars/workernode.yml).
 security_ufw_forward_policy: DROP
 
 # Open the Kubernetes NodePort range 30000-32767/tcp on workers — only needed
@@ -68,7 +68,7 @@ security_ufw_forward_policy: DROP
 # (plan §8 item 2).
 security_firewall_open_nodeports: false
 
-# Per-group inbound rules live in group_vars/{load_balance,k3s_masters,k3s_workers}.yml
+# Per-group inbound rules live in group_vars/{load_balance,controlplan,workernode}.yml
 security_firewall_inbound_rules: []
 
 # --- Phase 5: Kernel & sysctl hardening (optional, beyond the guide) -------------

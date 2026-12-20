@@ -9,7 +9,7 @@ LOG_FILE="${LOG_DIR}/bootstrap-$(date '+%Y%m%d-%H%M%S').log"
 
 PLAYBOOKS=(
   "00-prerequisites.yml"
-  "01-cluster-setup.yml"
+  "01-k3s-cluster-setup.yml"
   "02-servicemesh.yml"
   "03-storage-networking.yml"
   "04-garage-deploy.yml"
