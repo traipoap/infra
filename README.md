@@ -1,55 +1,54 @@
-# Infra — K3s Platform on Proxmox
+# Infra — Kubernetes Platform on Proxmox
 
-![Kubernetes](https://img.shields.io/badge/Kubernetes-K3s-326ce5)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-kubeadm%20v1.38-326ce5)
+![CNI](https://img.shields.io/badge/CNI-Cilium%201.20-2453ff)
 ![GitOps](https://img.shields.io/badge/GitOps-FluxCD-5468ff)
 ![IaC](https://img.shields.io/badge/IaC-Terraform%20%7C%20Ansible-7b42bc)
-![Service%20Mesh](https://img.shields.io/badge/Mesh-Istio%20(ambient)-46489f)
 ![Storage](https://img.shields.io/badge/Storage-NFS%20%7C%20Garage-3269a1)
 
-A Kubernetes lab platform on Proxmox. Terraform clones VMs from template VMs and renders the Ansible inventory and HAProxy config; Ansible builds a K3s cluster (embedded etcd, HA), Istio (ambient) + Gateway API, HAProxy L7 load balancing + syslog relay, NFS + Garage (S3) storage, and bootstraps FluxCD from GitHub. `terraform apply` builds the platform, `terraform destroy` tears it down.
+A Kubernetes lab platform on Proxmox with **two Ansible-managed stacks**:
+
+- **Current — vanilla kubeadm cluster** (playbooks 06–09): 3 control-plane + 3 worker VMs on Debian 13, Kubernetes v1.38, HA API through an HAProxy LB endpoint (`:6443` TCP passthrough to every control plane), containerd 2.x + crun, Cilium CNI (eBPF, `ipam.mode=kubernetes`) with Hubble observability + UI, and phased security hardening.
+- **Legacy — K3s stack** (playbooks 00–05, being decommissioned): K3s (embedded etcd), Istio (ambient) + Gateway API, FluxCD GitOps, NFS + Garage (S3) storage. Kept runnable for reference — do NOT point the legacy plays at the kubeadm nodes.
+
+Terraform clones VMs from template VMs and renders the Ansible inventory and HAProxy config; Ansible owns all software state. `terraform apply` builds the platform, `terraform destroy` tears it down.
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-  TF["Terraform<br/>(bpg/proxmox + HCP state)"] -->|clone template VMs, cloud-init| SN["super-node<br/>HAProxy · NFS · Garage"]
-  TF -->|clone template VMs, cloud-init| M1["controlplan-N<br/>K3s control plane · FluxCD · Istio"]
-  TF -->|clone template VMs, cloud-init| W1["k3s-worker-N<br/>K3s agents · workloads"]
+  TF["Terraform<br/>(bpg/proxmox + HCP state)"] -->|clone template VMs, cloud-init| SN["super-node<br/>HAProxy (:6443 API LB · :80 · :514) · NFS · Garage"]
+  TF -->|clone template VMs, cloud-init| M1["controlplan-N<br/>kubeadm control plane · etcd · Cilium"]
+  TF -->|clone template VMs, cloud-init| W1["workernode-N<br/>kubelet · workloads · Cilium agent"]
   TF -->|render inventory + HAProxy cfg| ANS["Ansible"]
   ANS --> SN
   ANS --> M1
   ANS --> W1
-  M1 -->|flux bootstrap| GIT["GitHub repo<br/>(clusters/staging)"]
-  GIT -->|GitOps sync| M1
+  M1 -.->|"legacy K3s stack"| GIT["GitHub repo<br/>(clusters/staging)"]
+  GIT -.->|"GitOps sync (legacy)"| M1
   CLI["Clients / log emitters"] -->|":80 L7 · :514 syslog"| SN
   SN -->|S3 :3900 · NFS /nfs| W1
 ```
 
 ### Node roles
 
-| Role | Runs | Default spec |
+| Role (terraform → inventory group) | Runs | Default spec |
 |---|---|---|
-| `super` (LB) | HAProxy (L7 LB + syslog relay), NFS server, Garage (S3) | 2 vCPU, 4 GB RAM, 32 GB disk |
-| `master` | K3s control plane (embedded etcd), FluxCD, Istio control plane | 2 vCPU, 4 GB RAM, 32 GB disk |
-| `worker` | K3s agents, workload pods | 2 vCPU, 8 GB RAM, 32 GB disk |
+| `super` → `[load_balance]` | HAProxy (L7 LB, syslog relay, **kubeadm API LB `:6443`**), NFS server, Garage (S3) | 2 vCPU, 4 GB RAM, 32 GB disk |
+| `master` → `[controlplan]` | kubeadm control plane (etcd quorum, kube-apiserver), Cilium agent | 2 vCPU, 4 GB RAM, 32 GB disk |
+| `worker` → `[workernode]` | kubelet + workload pods, Cilium agent | 2 vCPU, 8 GB RAM, 32 GB disk |
 
 ### Default nodes (from `terraform/variables.tf`)
 
 | Name | VM ID | PVE node | IP | Cloned from |
 |---|---|---|---|---|
 | `edge` | 111 | proxmox-04 | 192.168.1.9 | 9500 |
-| `controlplan-1` | 211 | proxmox-02 | 192.168.1.11 | 9400 |
-| `controlplan-2` | 212 | proxmox | 192.168.1.12 | 9300 |
-| `controlplan-3` | 213 | proxmox-01 | 192.168.1.13 | 9100 |
-| `worker-1` | 221 | proxmox-01 | 192.168.1.21 | 9100 |
-| `worker-2` | 222 | proxmox | 192.168.1.22 | 9300 |
-| `worker-3` | 223 | proxmox-02 | 192.168.1.23 | 9400 |
-| `k8s-cp-1` | 311 | proxmox-02 | 192.168.1.31 | 9400 |
-| `k8s-cp-2` | 312 | proxmox-03 | 192.168.1.32 | 9300 |
-| `k8s-cp-3` | 313 | proxmox-01 | 192.168.1.33 | 9100 |
-| `k8s-worker-1` | 321 | proxmox-01 | 192.168.1.41 | 9100 |
-| `k8s-worker-2` | 322 | proxmox-03 | 192.168.1.42 | 9300 |
-| `k8s-worker-3` | 323 | proxmox-02 | 192.168.1.43 | 9400 |
+| `controlplan-01` | 211 | proxmox-02 | 192.168.1.11 | 9400 |
+| `controlplan-02` | 212 | proxmox | 192.168.1.12 | 9300 |
+| `controlplan-03` | 213 | proxmox-01 | 192.168.1.13 | 9100 |
+| `workernode-01` | 221 | proxmox-01 | 192.168.1.21 | 9100 |
+| `workernode-02` | 222 | proxmox | 192.168.1.22 | 9300 |
+| `workernode-03` | 223 | proxmox-02 | 192.168.1.23 | 9400 |
 
 ### Scaling
 
@@ -59,8 +58,8 @@ flowchart TD
 
 | # | Decision | Why |
 |---|---|---|
-| 1 | K3s instead of full Kubernetes | Single binary, low memory, built-in etcd, works with Helm and the Gateway API |
-| 2 | HA via embedded etcd | No separate database; first master initializes, the rest join with a shared token |
+| 1 | Vanilla kubeadm for the main cluster (K3s = legacy) | Upstream-standard control plane on dedicated VMs; the K3s stack is kept for reference only and is being decommissioned |
+| 2 | HA via embedded etcd quorum | No separate database; the first CP initializes, the rest join with `--control-plane` (certificates uploaded by the first CP) |
 | 3 | One "super-node" for LB + NFS + S3 | Lab has limited VMs — edge services share one VM to save RAM and disks |
 | 4 | Terraform owns VMs, Ansible owns software | Clean split: infrastructure state vs. software state |
 | 5 | Per-VM spec entries | Scaling = adding/removing list entries; names, VM IDs, and IPs are explicit per VM |
@@ -73,16 +72,20 @@ flowchart TD
 | 12 | GitOps with FluxCD | `flux bootstrap github` binds the cluster to a repo; extra controllers enable automatic image updates |
 | 13 | Secrets outside git | Terraform reads `secrets.auto.tfvars` (gitignored); Ansible reads env vars |
 | 14 | Syslog fan-out through HAProxy | One entry point (`:514` TCP/UDP) balanced across all K8s nodes (`:30514`) |
+| 15 | HA API endpoint = HAProxy `:6443` TCP passthrough | kube-apiserver certs carry the LB address (`--control-plane-endpoint`); kubeconfigs/join commands target the LB and survive a CP outage; TLS terminates at the API server, haproxy signs nothing |
+| 16 | Cilium as CNI with `ipam.mode=kubernetes` | eBPF datapath + Hubble observability; pod IPs come from the per-node CIDRs kubeadm carved out of `--pod-network-cidr=10.244.0.0/16` — no second IPAM range |
+| 17 | Phased security hardening, UFW off by default | `docs/security-hardening-plan.md`; per-phase toggles in `group_vars/all.yml`, pilot one node before enabling the firewall |
 
 ## Tech Stack
 
 | Category | Tools |
 |---|---|
 | Infrastructure | Proxmox VE, Terraform (`bpg/proxmox` 0.111.1, HCP remote state), Ansible |
-| Kubernetes | K3s (embedded etcd), Istio 1.30 (ambient), Gateway API v1.6 |
-| Container runtimes | crun (default), youki 0.7 (`RuntimeClass`) |
-| Edge / logging | HAProxy (L7 LB, stats, syslog relay) |
-| Storage | nfs-kernel-server, Garage 2.3.0 (S3-compatible) |
+| Kubernetes | kubeadm v1.38 (current), K3s (legacy), Istio 1.30 ambient + Gateway API v1.6 (legacy) |
+| CNI / observability | Cilium 1.20 (eBPF, VXLAN), Hubble Relay + Hubble UI |
+| Container runtimes | containerd 2.x + crun (kubeadm); youki 0.7 `RuntimeClass` (legacy K3s) |
+| Edge / logging | HAProxy (L7 LB, stats, syslog relay, `:6443` API LB) |
+| Storage | nfs-kernel-server, Garage 2.6.0 (S3-compatible) |
 | GitOps | FluxCD (bootstrapped from GitHub) |
 
 ## Repository Structure
@@ -91,27 +94,35 @@ flowchart TD
 .
 ├── ansible/
 │   ├── ansible.cfg                        # python3.13, pipelining, roles path
-│   ├── inventory/hosts                    # rendered by Terraform (hosts.tpl)
+│   ├── inventory/hosts                    # rendered by Terraform (hosts.tpl): load_balance, controlplan, workernode
 │   ├── logs/                              # quickstart.sh bootstrap logs
 │   ├── playbooks/
-│   │   ├── 00-prerequisites.yml           # disable IPv6 on all nodes
-│   │   ├── 01-cluster-setup.yml           # HAProxy, K3s cluster, youki/crun, kubeconfig
-│   │   ├── 02-servicemesh.yml             # Istio ambient + Gateway API
+│   │   ├── 00-prerequisites.yml           # common tools (k8s nodes) + HAProxy (super-node)
+│   │   ├── 01-k3s-cluster-setup.yml       # LEGACY K3s: init/join masters+workers, kubeconfig fetch
+│   │   ├── 02-servicemesh.yml             # LEGACY: Istio ambient + Gateway API
 │   │   ├── 03-storage-networking.yml      # NFS server on the super-node
-│   │   ├── 04-garage-deploy.yml           # Garage S3 on the super-node
-│   │   ├── 05-gitops-bootstrap.yml        # FluxCD bootstrap from GitHub
-│   │   ├── quickstart.sh                  # runs all playbooks in order
+│   │   ├── 04-garage-deploy.yml           # Garage 2.6 S3 on the super-node
+│   │   ├── 05-gitops-bootstrap.yml        # LEGACY: FluxCD bootstrap from GitHub
+│   │   ├── 06-security-hardening.yml      # SSH/unattended-upgrades/fail2ban/UFW — phased
+│   │   ├── 07-k8s-cluster-setup.yml       # kubeadm HA cluster (LB endpoint, CP join, workers)
+│   │   ├── 08-shutdown-vms.yml            # graceful guest-OS shutdown (migration helper)
+│   │   ├── 09-cilium-cni.yml              # Cilium CNI + Hubble UI (documented default install)
+│   │   ├── quickstart.sh                  # runs the LEGACY K3s flow 00–05 in order
 │   │   └── files/                         # fetched kubeconfig (gitignored)
 │   └── roles/
 │       ├── common/                        # base packages, qemu-guest-agent
-│       ├── fluxcd/                        # Flux CLI + GitHub bootstrap
+│       ├── fluxcd/                        # Flux CLI + GitHub bootstrap (legacy)
 │       ├── garage/                        # Garage binary, config, systemd unit
-│       ├── istio/                         # istioctl, ambient profile, Gateway API
-│       ├── k3s-agent/                     # join workers
-│       ├── k3s-server/                    # initialize / join masters
-│       ├── load-balance/                  # HAProxy install + config
+│       ├── istio/                         # istioctl, ambient profile, Gateway API (legacy)
+│       ├── k3s-agent/                     # legacy: join K3s workers
+│       ├── k3s-server/                    # legacy: initialize / join K3s masters
+│       ├── k8s-cluster-setup/             # containerd 2.x + crun, kubeadm packages + holds
+│       ├── load-balance/                  # HAProxy install + config (incl. :6443 API backend)
 │       ├── nfs/                           # disk prep, exports, nfs-kernel-server
-│       └── runtime/                       # youki + crun + containerd config
+│       ├── runtime/                       # youki + crun + containerd config (legacy K3s)
+│       └── security-hardening/            # phased hardening per docs/security-hardening-plan.md
+├── docs/
+│   └── security-hardening-plan.md         # phase plan + rollback notes for playbook 06
 ├── terraform/
 │   ├── backend.tf                         # HCP Terraform (org: traipoap, workspace: proxmox)
 │   ├── provider.tf                        # bpg/proxmox (SSH agent mode)
@@ -182,6 +193,8 @@ Terraform:
 
 ### 4. Run the Ansible playbooks
 
+> ⚠️ `quickstart.sh` builds the **legacy K3s stack** (00–05) for reference. The **current kubeadm cluster** is built by playbooks 07 + 09 — see [Kubeadm cluster (current stack)](#kubeadm-cluster-current-stack) below.
+
 ```bash
 cd ../ansible
 export APP_GIT_SECRET="ghp_..."        # required for 05-gitops-bootstrap
@@ -198,12 +211,12 @@ export GARAGE_DEFAULT_SECRET_KEY="$(openssl rand -hex 32)"
 
 | Playbook | What it does |
 |---|---|
-| `00-prerequisites` | Disables IPv6 on all nodes |
-| `01-cluster-setup` | HAProxy on the super-node; K3s init on the first master (`--cluster-init`, traefik/local-storage disabled), serial join of extra masters and workers; youki + crun runtimes; fetches the kubeconfig to `~/.kube/config` (server rewritten to the LB IP, falling back to the first master) |
-| `02-servicemesh` | Istio (ambient profile, CNI dirs tuned for K3s) + Gateway API CRDs |
+| `00-prerequisites` | Common role on all k8s nodes + HAProxy (load-balance role) on the super-node; the old IPv6-disable tasks are commented out |
+| `01-k3s-cluster-setup` | LEGACY K3s: init on the first master (`--cluster-init`, traefik/local-storage disabled), serial join of extra masters (explicit `k3s_node_ip` identity, full `--tls-san` list) and workers; youki + crun runtimes; fetches the kubeconfig and rewrites the server to the LB IP |
+| `02-servicemesh` | LEGACY: Istio (ambient profile, CNI dirs tuned for K3s) + Gateway API CRDs |
 | `03-storage-networking` | Prepares `nfs_disk_device` if set (partition + ext4 + mount), otherwise uses a plain directory on the root FS; exports `/nfs`; runs nfs-kernel-server |
-| `04-garage-deploy` | Garage 2.3.0 (single-node) with a hardened systemd unit; data on `/nfs/data` |
-| `05-gitops-bootstrap` | Flux CLI + `flux bootstrap github` (owner `traipoap`, repo `gitops`, branch `main`, path `./clusters/staging`, `--read-write-key --personal`, plus image-reflector/image-automation/source-watcher) |
+| `04-garage-deploy` | Garage 2.6.0 (single-node) with a hardened systemd unit; APIs bind to the node IPv4; data on `/nfs/data` |
+| `05-gitops-bootstrap` | LEGACY: Flux CLI + `flux bootstrap github` (owner `traipoap`, repo `gitops`, branch `main`, path `./clusters/staging`, `--read-write-key --personal`, plus image-reflector/image-automation/source-watcher) |
 
 Any playbook can also be run individually:
 
@@ -232,7 +245,52 @@ ssh <user>@<master> 'flux get sources -A'   # Flux watching the repo
 | `GARAGE_DEFAULT_ACCESS_KEY` | No | auto-generated (`GK` + 32 hex) |
 | `GARAGE_DEFAULT_SECRET_KEY` | No | auto-generated (64 hex) |
 
-## GitOps Workflow
+## Kubeadm Cluster (current stack)
+
+The live cluster: **3 control planes + 3 workers** (`192.168.1.11–.13` / `.21–.23`), Debian 13, Kubernetes **v1.38.0**, containerd 2.4.3 + crun. The API is reached through the HAProxy LB on the super-node: `https://192.168.1.9:6443` (TCP passthrough, round-robin over all three CPs — losing one CP does not break kubeconfigs or joins).
+
+### Build order
+
+```bash
+cd ansible
+ansible-playbook playbooks/07-k8s-cluster-setup.yml   # phases 1–4 + 3b (table below)
+ansible-playbook playbooks/09-cilium-cni.yml          # CNI + Hubble; nodes flip to Ready
+```
+
+`07-k8s-cluster-setup.yml` phases:
+
+| Phase | What it does |
+|---|---|
+| 1+2 | Every node: cgroup v2 check, swap off, kernel modules, sysctls, containerd 2.x wired to crun, kubelet/kubeadm/kubectl from pkgs.k8s.io (v1.38) + package holds |
+| 3 | `kubeadm init` on the **first** CP with `--control-plane-endpoint=<LB>:6443` and `--pod-network-cidr=10.244.0.0/16`; re-runs refuse to continue if the endpoint recorded in `kube-public/cluster-info` differs (TLS discovery would break — `kubeadm reset -f` first) |
+| 3b | Upload CP certificates (`upload-certs`) and join the remaining CPs with `--control-plane --certificate-key` → real etcd/apiserver quorum behind the LB |
+| 4 | Join the workers (the join command carries the LB endpoint + `--cri-socket`) |
+
+`09-cilium-cni.yml` (idempotent): installs cilium-cli (checksum-verified) on the first CP, runs `cilium install --set ipam.mode=kubernetes` — pod IPs come from the per-node CIDRs kubeadm carved out of `10.244.0.0/16` — then `cilium status --wait`, a node-Ready wait, and `cilium hubble enable --ui`. kube-proxy stays in place (no replacement). Tunables: `-e cilium_version=X.Y.Z` (default: cilium-cli auto-detects the compatible release), `-e hubble_enabled=false`.
+
+### Verify & use
+
+```bash
+ssh traipoap@192.168.1.11
+sudo kubectl --kubeconfig /etc/kubernetes/admin.conf get nodes -o wide    # all 6 Ready
+sudo env KUBECONFIG=/etc/kubernetes/admin.conf cilium status              # Cilium/Operator/Envoy OK
+```
+
+The kubeadm kubeconfig lives in `/etc/kubernetes/admin.conf` on the CPs (playbook 07 also copies it to the admin user's `~/.kube/config`). The legacy K3s play overwrites `~/.kube/config` on the control machine — the two stacks cannot share one kubeconfig; use `KUBECONFIG` or separate contexts.
+
+Hubble UI (the `hubble-ui` Service is ClusterIP): tunnel from your machine and open `http://localhost:12000`:
+
+```bash
+ssh -L 12000:<hubble-ui ClusterIP>:80 traipoap@192.168.1.11   # find the IP: kubectl get svc -n kube-system hubble-ui
+# or on a CP: sudo env KUBECONFIG=/etc/kubernetes/admin.conf cilium hubble ui
+```
+
+### Companion playbooks
+
+- `06-security-hardening.yml` — phased hardening (SSH drop-in, unattended upgrades, fail2ban, UFW **off by default**, optional sysctl); toggles in `inventory/group_vars/all.yml`, per-group firewall rules in `group_vars/controlplan.yml` / `workernode.yml` (they already allow the CNI VXLAN overlay `8472/udp` and keep `FORWARD` ACCEPT). Plan + rollback: `docs/security-hardening-plan.md`.
+- `08-shutdown-vms.yml` — graceful guest-OS poweroff; refuses to run without `--limit` + `-e confirm_shutdown=true`.
+
+## GitOps Workflow (legacy K3s stack)
 
 Playbook `05-gitops-bootstrap` runs on the first master:
 
@@ -263,13 +321,13 @@ Intended for shared file state and as the backing volume for Garage.
 
 ### Garage (super-node, S3-compatible)
 
-Single-node Garage 2.3.0 under a hardened systemd unit (`ProtectSystem=strict`, `NoNewPrivileges`, private tmp):
+Single-node Garage 2.6.0 under a hardened systemd unit (`ProtectSystem=strict`, `NoNewPrivileges`, private tmp):
 
 | Endpoint | Bind | Purpose |
 |---|---|---|
-| S3 API | `:3900` | region `garage`, root domain `*.s3.garage.localhost` |
-| Web | `:3902` | root domain `*.web.garage.localhost` |
-| Admin | `[::1]:3903` | loopback only, token-protected |
+| S3 API | node IPv4 `:3900` | region `garage`, root domain `*.s3.garage.localhost` |
+| Web | node IPv4 `:3902` | root domain `*.web.garage.localhost` |
+| Admin | node IPv4 `:3903` | token-protected — restrict via firewall |
 
 - Data: `/nfs/data`, metadata: `/var/lib/garage`
 - `default-bucket` created at first start from the Garage keys
@@ -279,26 +337,31 @@ Single-node Garage 2.3.0 under a hardened systemd unit (`ProtectSystem=strict`, 
 
 HAProxy (config rendered by Terraform from `templates/haproxy.tpl`):
 
-- **`:80`** — L7 HTTP across master + worker nodes, `balance source` with `JSESSIONID` cookie stickiness
-- **`:8080`** — stats page (`stats auth admin:securepass`)
+- **`:80`** — L7 HTTP across worker nodes, `balance source` with `JSESSIONID` cookie stickiness
+- **`:6443`** — kubeadm API LB: TCP passthrough (`mode tcp`, `ssl-hello-chk`) round-robin over all three control planes; TLS terminates at the API server (the LB address is in the kube-apiserver cert SANs via `--control-plane-endpoint`)
+- **`:8080`** — stats page (`stats auth admin:securepass`) — shows the `kubernetes_api` backend health (m1/m2/m3)
 - **`:514` TCP + UDP** — syslog relay fan-out to every K8s node on `:30514`
 
 ## Service Ports
 
 | Service | Node(s) | Port(s) |
 |---|---|---|
-| K3s API | masters | 6443 |
+| Kubernetes API (kubeadm, via LB) | super-node → controlplan | 6443 |
+| etcd peer | controlplan | 2379–2380 |
+| kubelet API | all K8s nodes | 10250 |
+| Cilium VXLAN overlay | all K8s nodes | 8472/udp |
+| Hubble UI (in-cluster Service) | controlplan | 80 (ClusterIP — tunnel to reach) |
 | HAProxy L7 LB / stats | super-node | 80 / 8080 |
 | Syslog relay (in) / receivers (out) | super-node / all K8s nodes | 514 → 30514 |
 | NFS | super-node | 2049 |
-| Garage S3 / Web / Admin | super-node | 3900 / 3902 / 3903 (loopback) |
+| Garage S3 / Web / Admin | super-node | 3900 / 3902 / 3903 (node IP) |
 
 ## Security
 
 - Secrets never land in git: `secrets.auto.tfvars` is gitignored, Ansible reads env vars
-- Garage admin API bound to loopback only; systemd unit sandboxed
-- IPv6 disabled across the lab; TLS 1.2+ enforced on HAProxy
-- Flux uses a narrowly-scoped PAT (`--personal --read-write-key`) on one repo
+- `06-security-hardening.yml` (plan: `docs/security-hardening-plan.md`): SSH hardening drop-in, unattended security upgrades, fail2ban (control node / lab / Tailscale peers in `ignoreip`), optional sysctl phase — **UFW is off by default**; enable via the toggles in `group_vars/all.yml` and pilot one node first. Per-group inbound rules (API 6443, etcd 2379–2380 on CPs, kubelet 10250, CNI VXLAN 8472/udp) live in `group_vars/controlplan.yml` / `workernode.yml`; `FORWARD` stays ACCEPT so the pod overlay works
+- Garage systemd unit sandboxed; admin API on the node IP — restrict it with the firewall
+- TLS 1.2+ enforced on HAProxy; Flux uses a narrowly-scoped PAT (`--personal --read-write-key`) on one repo
 
 > Lab platform. For production: move `admin:securepass` out of the templates, restrict the NFS export to the cluster subnet, terminate TLS at the edge.
 
@@ -330,8 +393,12 @@ Removes the cloned VMs and cloud-init snippets. Template VMs, the GitHub Flux re
 - **`wait_for_ssh` fails after ~5 minutes** — a VM never became SSH-reachable. Check the VM's serial console, `ssh_public_keys` in `secrets.auto.tfvars`, and the template VM's cloud-init support.
 - **A VM got recreated when you changed `node_name`** — expected: `node_name` is ForceNew, so Terraform destroys and re-clones the VM on the new PVE node. Keep names/VM IDs stable; scale by adding/removing entries instead.
 - **`flux bootstrap github` fails (playbook 05)** — `APP_GIT_SECRET` must be a PAT with read/write contents on the target repo; `ignore_errors: true` masks this — check the play log.
-- **Worker won't join** — playbook 01 prints the cause. Verify reachability to the first master on `:6443` and that the node token is readable on the master.
-- **`kubectl` not working locally** — playbook 01 copies the rewritten kubeconfig to `~/.kube/config`; re-run that play or fetch `/etc/rancher/k3s/k3s.yaml` from the master.
+- **Worker won't join (legacy K3s, playbook 01)** — verify reachability to the first master on `:6443` and that the node token is readable on the master.
+- **All nodes `NotReady` after playbook 07** — expected until a CNI is applied: run `09-cilium-cni.yml` (its `ipam.mode=kubernetes` allocates from the per-node CIDRs of `--pod-network-cidr=10.244.0.0/16`, so the ranges always match).
+- **`x509: certificate signed by unknown authority` during a kubeadm join/token** — usually a stale `~/.kube/config` from an earlier `kubeadm init` (the CA changed after a reset/re-init). Always pass `--kubeconfig /etc/kubernetes/admin.conf` explicitly (the playbooks do).
+- **Playbook 07 re-run refuses to continue** — the endpoint recorded in `kube-public/cluster-info` differs from the configured LB endpoint. Run `kubeadm reset -f` on the node (and any joined worker), then re-run.
+- **`kubectl` not working locally** — the legacy K3s play overwrites `~/.kube/config`; the kubeadm flow keeps its kubeconfig in `/etc/kubernetes/admin.conf` on the CPs (copied to the admin user's `~/.kube/config` by playbook 07). The two stacks cannot share one kubeconfig — use `KUBECONFIG` or separate contexts.
+- **Hubble UI unreachable** — the `hubble-ui` Service is ClusterIP; use the SSH tunnel from the Kubeadm section or `cilium hubble ui` on a control plane.
 - **Garage credentials** — if auto-generated, the full values are in `/etc/garage.toml` and the systemd unit on the super-node.
 - **HAProxy shows no backends** — confirm `inventory/hosts` and `haproxy.cfg.j2` were rendered by the latest `terraform apply` (both are generated files).
 - **Ansible logs** — `ansible/logs/bootstrap-<timestamp>.log`
