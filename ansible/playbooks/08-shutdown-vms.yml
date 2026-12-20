@@ -1,0 +1,63 @@
+#
+# 08-shutdown-vms.yml — Gracefully power off VMs at the guest OS level.
+#
+# Built for the K3s -> kubeadm migration: the old K3s VMs need to be OFF
+# before their entries are dropped from terraform/variables.tf — and while
+# they are still reachable, so `wait_for_ssh` in a later `terraform apply`
+# doesn't trip over powered-off VMs.
+#
+# `shutdown -h now` lets systemd stop services (k3s/kubelet/containerd, ...)
+# cleanly before the ACPI poweroff — prefer this over forcing a stop from
+# the PVE GUI.
+#
+# SAFETY: this play has NO default target group and refuses to run without
+# an explicit confirmation flag, so it can never take down the whole
+# inventory (edge node, new k8s VMs, ...) by accident:
+#   * select hosts with --limit. Inventory hosts are IPs and — after the
+#     next terraform apply — the k3s_* groups contain BOTH the old and the
+#     new nodes, so list the old IPs explicitly.
+#   * pass -e confirm_shutdown=true.
+#
+# Usage (shut down the old K3s masters + workers):
+#   ansible-playbook playbooks/08-shutdown-vms.yml \
+#     --limit '192.168.1.11,192.168.1.12,192.168.1.13,192.168.1.21,192.168.1.22,192.168.1.23' \
+#     -e confirm_shutdown=true
+#
+# Re-running against VMs that are already off is safe — they are reported
+# as UNREACHABLE but the play still succeeds (ignore_unreachable).
+#
+# NOTE: for a clean K3s/etcd decommission you may want to drain workloads
+# off each node first (k3s kubectl drain <node>) — deliberately not done here.
+#
+
+- name: Gracefully power off the targeted VMs
+  hosts: kubernetes_cluster
+  become: true
+  gather_facts: false
+  # VMs power off mid-play, so SSH connections drop. That is expected here,
+  # not a failure — it also makes re-runs against already-off VMs harmless.
+  ignore_unreachable: true
+
+  tasks:
+    - name: Refuse to run without the explicit confirmation flag
+      ansible.builtin.assert:
+        that:
+          - confirm_shutdown | default(false) | bool
+        fail_msg: >-
+          Refusing to power off VMs. Re-run with an explicit target and the
+          confirmation flag, e.g. for the old K3s nodes:
+          ansible-playbook playbooks/08-shutdown-vms.yml
+          --limit '192.168.1.11,192.168.1.12,192.168.1.13,192.168.1.21,192.168.1.22,192.168.1.23'
+          -e confirm_shutdown=true
+        quiet: true
+
+    - name: List the hosts that are about to be powered off
+      ansible.builtin.debug:
+        msg: "Powering off: {{ ansible_play_hosts | join(', ') }}"
+      run_once: true
+
+    - name: Power off now (systemd stops all services, then ACPI poweroff)
+      # `shutdown` hands the poweroff request to systemd and exits right
+      # away; sshd only dies seconds later, so this task completes before
+      # the SSH connection drops.
+      ansible.builtin.command: /sbin/shutdown -h now
