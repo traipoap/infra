@@ -12,16 +12,63 @@ Terraform clones VMs from template VMs and renders the Ansible inventory and HAP
 ## Architecture
 
 ```mermaid
-flowchart TD
-  TF["Terraform<br/>(bpg/proxmox + HCP state)"] -->|clone template VMs, cloud-init| SN["super-node<br/>HAProxy (:6443 API LB · :80 · :514) · NFS · Garage"]
-  TF -->|clone template VMs, cloud-init| M1["controlplan-N<br/>kubeadm control plane · etcd · Cilium"]
-  TF -->|clone template VMs, cloud-init| W1["workernode-N<br/>kubelet · workloads · Cilium agent"]
-  TF -->|render inventory + HAProxy cfg| ANS["Ansible"]
-  ANS --> SN
-  ANS --> M1
-  ANS --> W1
-  CLI["Clients / log emitters"] -->|":80 L7 · :514 syslog"| SN
-  SN -->|S3 :3900 · NFS /nfs| W1
+architecture-beta
+  group devops(internet)[External]
+    service usr(internet)[External Traffic] in devops
+
+  group k8s_layer(cloud)[Kubernetes Cluster - Microdervices and Platform]
+    service ing(internet)[Gateway API] in k8s_layer
+    service fe(server)[Frontend Apps] in k8s_layer
+    service be(server)[Backend APIs] in k8s_layer
+    service obs(database)[Monitoring and DB] in k8s_layer
+
+  group pm_01(cloud)[PROXMOX-01 VMs]
+    service c_a(server)[controlplane-01] in pm_01
+    service w_a(server)[workernode-01] in pm_01
+
+  group pm_02(cloud)[PROXMOX-02 VMs]
+    service c_b(server)[controlplane-02] in pm_02
+    service w_b(server)[workernode-02] in pm_02
+
+  group pm_03(cloud)[PROXMOX-03 VMs]
+    service c_c(server)[controlplane-03] in pm_03
+    service w_c(server)[workernode-03] in pm_03
+
+  group pm_04(cloud)[PROXMOX-04 VMs]
+    service l_a(server)[Load-balancer] in pm_04
+
+  group vm(cloud)[Virtualization]
+    service pm_a(server)[PROXMOX-01] in vm
+    service pm_b(server)[PROXMOX-02] in vm
+    service pm_c(server)[PROXMOX-03] in vm
+    service pm_d(server)[PROXMOX-04] in vm
+    
+  %% Layer 1 -> Layer 2 (DevOps & Traffic flow into K8s)
+  usr:B --> T:ing
+
+  %% Layer 2 internal flow (Inside K8s Cluster)
+  ing:R --> L:fe
+  fe:R --> L:be
+  be:R -- L:obs
+
+  %% Layer 2 -> Layer 3 (K8s Cluster runs on VM Nodes)
+  ing{group}:B --> T:c_a{group}
+  fe{group}:B --> T:c_b{group}
+  be{group}:B --> T:c_c{group}
+  obs{group}:B --> T:l_a{group}
+
+  %% Layer 3 internal stack (VMs inside each Proxmox host)
+  c_a:B -- T:w_a
+  c_b:B -- T:w_b
+  c_c:B -- T:w_c
+
+  %% Layer 3 -> Layer 4 (VMs mapped to physical Proxmox servers)
+  w_a{group}:B --> T:pm_a
+  w_b{group}:B --> T:pm_b
+  w_c{group}:B --> T:pm_c
+  l_a{group}:B --> T:pm_d
+
+  %% Layer
 ```
 
 ### Node roles
