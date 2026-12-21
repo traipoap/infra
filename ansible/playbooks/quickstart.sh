@@ -15,6 +15,7 @@ PLAYBOOKS=(
   "00-prerequisites.yml"
   "07-k8s-cluster-setup.yml"
   "09-cilium-cni.yml"
+  "10-istio-ambient.yml"
   "03-storage-networking.yml"
   "04-garage-deploy.yml"
   "06-security-hardening.yml"

@@ -1,0 +1,163 @@
+#
+# Istio ambient mesh for the vanilla kubeadm cluster (07-k8s-cluster-setup.yml
+# + 09-cilium-cni.yml) — the kubeadm-stack replacement for the LEGACY K3s
+# Istio flow (02-servicemesh.yml + roles/istio), which targets the old K3s
+# cluster's CNI paths and kubeconfig and must not run against these nodes.
+#
+# Method:
+#   1. install istioctl on the FIRST control-plane node (the official
+#      istio.io/downloadIstio script run in a scratch dir, binary copied
+#      into /usr/local/bin — same pattern as the cilium-cli install in 09)
+#   2. verify Cilium is configured for ambient chaining — 09 sets
+#      cni-exclusive=false + bpf-lb-sock-hostns-only=true in the
+#      cilium-config ConfigMap; with cni-exclusive=true Cilium prunes the
+#      istio-cni-node chain config from /etc/cni/net.d and the mesh breaks
+#      silently, so the playbook refuses to continue otherwise
+#   3. `istioctl install --set profile=ambient` with the CNI privileged and
+#      IPv6 disabled (single-stack IPv4 lab): istioctl embeds Helm and
+#      creates the istio-system namespace itself. The ambient data plane is
+#      ztunnel (one per node, HBONE) + the istio-cni-node DaemonSet, which
+#      chains its redirection config after Cilium — Cilium keeps doing pod
+#      networking and IPAM (ipam.mode=kubernetes from 09).
+#
+# Wire requirements: none beyond 09 — the ztunnel pods carry their own pod
+# IPs, so HBONE (TCP/15008) between nodes rides the pod network over the
+# Cilium VXLAN overlay (UDP/8472) the firewall rules already allow; nothing
+# new hits the nodes' INPUT chain.
+#
+# Idempotent: istioctl is only downloaded when /usr/local/bin/istioctl is
+# missing, and `istioctl install` only runs while the istiod Deployment is
+# absent. Re-running on an installed mesh just re-lists the rollout.
+#
+# Tunables:
+#   istio_version — empty (default) lets the downloadIstio script resolve
+#     the newest stable release (GitHub releases/latest). Pin for
+#     reproducibility, e.g. -e istio_version=1.30.4 (the version the legacy
+#     K3s flow used).
+#
+# Usage:
+#   ansible-playbook playbooks/10-istio-ambient.yml --check   # dry run
+#   ansible-playbook playbooks/10-istio-ambient.yml
+#
+- name: Install the Istio ambient mesh (istioctl, Cilium-chained CNI)
+  hosts: controlplan
+  become: true
+  gather_facts: true
+  vars:
+    # Same first-host pattern as 07/09 — the mesh is a cluster-wide concern,
+    # so a single admin node is enough.
+    is_first_cp: "{{ inventory_hostname == groups['controlplan'][0] }}"
+    # Empty = let the downloadIstio script resolve the newest stable release.
+    # Pin with -e istio_version=X.Y.Z for reproducible runs.
+    istio_version: ""
+  tasks:
+    - name: Skip every node except the first control-plane node
+      ansible.builtin.meta: end_host
+      when: not is_first_cp
+
+    - name: Check whether istioctl is already installed
+      ansible.builtin.stat:
+        path: /usr/local/bin/istioctl
+      register: istioctl_bin
+
+    # Official install method (istio.io/downloadIstio): the script resolves
+    # ISTIO_VERSION (empty = newest stable release), downloads the release
+    # tarball for the architecture and unpacks istio-<version>/ into the
+    # working dir. Run it in a scratch dir so nothing lands in root's home,
+    # then copy just the istioctl binary into /usr/local/bin (same pattern
+    # as the cilium-cli install in 09). The script maps x86_64/amd64 → amd64
+    # and aarch64/arm64 → arm64 release assets.
+    - name: Install istioctl (official downloadIstio script)
+      ansible.builtin.shell: |
+        set -eu
+        SCRATCH=$(mktemp -d)
+        cd "$SCRATCH"
+        TARGET_ARCH=x86_64
+        if [ "$(uname --machine)" = "aarch64" ]; then TARGET_ARCH=arm64; fi
+        curl -sfL https://istio.io/downloadIstio | ISTIO_VERSION="{{ istio_version }}" TARGET_ARCH="${TARGET_ARCH}" TARGET_OS=Linux sh -
+        cp istio-*/bin/istioctl /usr/local/bin/istioctl
+        cd /
+        rm -rf "$SCRATCH"
+      args:
+        executable: /bin/bash
+      when:
+        - not ansible_check_mode
+        - not istioctl_bin.stat.exists
+
+    # istioctl, like cilium-cli and kubectl, honors KUBECONFIG; point it at
+    # the CP's admin kubeconfig explicitly — never rely on ~/.kube/config
+    # (see the stale-kubeconfig comment in 07-k8s-cluster-setup.yml).
+    - name: Read the Cilium agent configuration (set by playbook 09)
+      ansible.builtin.command: >
+        kubectl get cm cilium-config -n kube-system
+        -o jsonpath='{.data.cni-exclusive}|{.data.bpf-lb-sock-hostns-only}'
+      environment:
+        KUBECONFIG: /etc/kubernetes/admin.conf
+      register: cilium_agent_config
+      changed_when: false
+      # A non-zero rc (e.g. Cilium not installed) is handled by the assert
+      # below — never fail here.
+      failed_when: false
+      when: not ansible_check_mode
+
+    - name: Refuse to install unless Cilium meets the ambient prerequisites
+      ansible.builtin.assert:
+        that:
+          - cilium_agent_config.rc is defined and cilium_agent_config.rc == 0
+          - cilium_agent_config.stdout | default('') | trim == 'false|true'
+        fail_msg: >-
+          Cilium is not configured for Istio ambient chaining: cilium-config
+          holds '{{ cilium_agent_config.stdout | default('') | trim }}' for
+          cni-exclusive|bpf-lb-sock-hostns-only, expected 'false|true'. Run
+          playbooks/09-cilium-cni.yml first — it applies both values with
+          `cilium config set`.
+        success_msg: "Cilium agent config meets the ambient prerequisites (cni-exclusive=false, bpf-lb-sock-hostns-only=true)."
+      when: not ansible_check_mode
+
+    - name: Check whether Istio is already installed in the cluster
+      ansible.builtin.command: kubectl get deploy istiod -n istio-system
+      environment:
+        KUBECONFIG: /etc/kubernetes/admin.conf
+      register: istio_istiod
+      changed_when: false
+      # A non-zero rc simply means "not installed yet" — never fail here.
+      failed_when: false
+
+    # Ambient profile + IPv6 off everywhere (single-stack IPv4 lab):
+    # values.cni.ambient.ipv6 disables the istio-cni IPv6 redirection and
+    # values.ztunnel.env.IPV6_ENABLED keeps ztunnel IPv4-only as well.
+    - name: Install Istio with the ambient profile
+      ansible.builtin.command: >
+        istioctl install
+        --set profile=ambient
+        --set values.cni.privileged=true
+        --set values.cni.ambient.ipv6=false
+        --set values.ztunnel.env.IPV6_ENABLED=false
+        --skip-confirmation
+      environment:
+        KUBECONFIG: /etc/kubernetes/admin.conf
+      register: istio_install
+      # In --check mode the probe above never ran (no rc to inspect); on a
+      # cluster that already has Istio this is a skip.
+      when: istio_istiod.rc is defined and istio_istiod.rc != 0
+
+    - name: Show the istio install output (first run only)
+      ansible.builtin.debug:
+        var: istio_install.stdout_lines
+      when: istio_install is changed
+
+    # istioctl install already blocks until the control plane and the CNI
+    # are ready (its --readiness-timeout, 5m by default) — this listing is
+    # just the human-readable confirmation (istiod, istio-cni-node, ztunnel).
+    - name: Show the Istio rollout in istio-system
+      ansible.builtin.command: kubectl get pods -n istio-system -o wide
+      environment:
+        KUBECONFIG: /etc/kubernetes/admin.conf
+      register: istio_pods
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Istio system pods
+      ansible.builtin.debug:
+        var: istio_pods.stdout_lines
+      when: istio_pods.stdout_lines is defined

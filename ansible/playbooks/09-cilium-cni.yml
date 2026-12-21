@@ -10,8 +10,15 @@
 #      GitHub release tarball unpacked into /usr/local/bin)
 #   2. `cilium install` — cilium-cli embeds Helm, so no separate Helm setup
 #      is needed; all Cilium state lives in Kubernetes CRDs
-#   3. `cilium status --wait` — the documented validation step
-#   4. `cilium hubble enable --ui` — Hubble Relay + Hubble UI on top of the
+#   3. Istio-ambient readiness — `cilium config set cni-exclusive false` and
+#      `cilium config set bpf-lb-sock-hostns-only true` (real cilium-cli
+#      subcommands: they patch the cilium-config ConfigMap and restart the
+#      agent/operator pods). Both are prerequisites for the Istio ambient
+#      mesh in 10-istio-ambient.yml to chain on top of Cilium — the task
+#      comments spell out what each key does.
+#   4. `cilium status --wait` — the documented validation step (runs after
+#      the config restarts, so it validates the post-change state)
+#   5. `cilium hubble enable --ui` — Hubble Relay + Hubble UI on top of the
 #      healthy CNI (skip with -e hubble_enabled=false). The chart's certgen
 #      Job self-signs the Hubble TLS certs; reach the UI afterwards with
 #      `cilium hubble ui` on this node (or `cilium hubble port-forward`).
@@ -29,8 +36,11 @@
 # inventory/group_vars already open for the CNI overlay (security-hardening).
 #
 # Idempotent: the CLI binary is only downloaded when /usr/local/bin/cilium
-# is missing, and `cilium install` only runs while the cilium DaemonSet is
-# absent. Re-running on a healthy cluster just re-validates.
+# is missing, `cilium install` only runs while the cilium DaemonSet is
+# absent, and the two `cilium config set` steps only run while the
+# cilium-config ConfigMap holds a different value (the command restarts the
+# Cilium pods on every invocation, so a blind re-run would churn the data
+# plane). Re-running on a healthy cluster just re-validates.
 #
 # Tunables:
 #   cilium_version — empty (default) lets cilium-cli auto-pick the newest
@@ -121,6 +131,46 @@
       ansible.builtin.debug:
         var: cilium_install.stdout_lines
       when: cilium_install is changed
+
+    # Istio-ambient readiness (playbook 10-istio-ambient.yml): `cilium
+    # config set <key> <value>` is a real cilium-cli subcommand — it patches
+    # the cilium-config ConfigMap below and restarts the agent/operator pods
+    # (--restart defaults to true). Both keys are prerequisites for Istio's
+    # ambient CNI to chain on top of Cilium:
+    #   cni-exclusive=false          — Cilium stops pruning foreign CNI
+    #                                  configs from /etc/cni/net.d, so the
+    #                                  istio-cni-node chain config survives
+    #   bpf-lb-sock-hostns-only=true — socket LB stays host-namespace-only;
+    #                                  pod-level redirection is left to ztunnel
+    # Idempotency: `set` restarts the pods even when nothing changes, so
+    # probe the ConfigMap first and only `set` the keys that differ.
+    - name: Read the current Cilium agent configuration (cilium-config ConfigMap)
+      ansible.builtin.command: >
+        kubectl get cm cilium-config -n kube-system
+        -o jsonpath='{.data.cni-exclusive}|{.data.bpf-lb-sock-hostns-only}'
+      environment:
+        KUBECONFIG: /etc/kubernetes/admin.conf
+      register: cilium_agent_config
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Set cni-exclusive=false (let the Istio ambient CNI chain after Cilium)
+      ansible.builtin.command: cilium config set cni-exclusive false
+      environment:
+        KUBECONFIG: /etc/kubernetes/admin.conf
+      when:
+        - not ansible_check_mode
+        - cilium_agent_config.stdout is defined
+        - cilium_agent_config.stdout.split('|')[0] | trim != 'false'
+
+    - name: Set bpf-lb-sock-hostns-only=true (socket LB host-namespace only)
+      ansible.builtin.command: cilium config set bpf-lb-sock-hostns-only true
+      environment:
+        KUBECONFIG: /etc/kubernetes/admin.conf
+      when:
+        - not ansible_check_mode
+        - cilium_agent_config.stdout is defined
+        - cilium_agent_config.stdout.split('|')[1] | trim != 'true'
 
     - name: Wait until Cilium reports healthy (documented validation step)
       ansible.builtin.command: cilium status --wait
