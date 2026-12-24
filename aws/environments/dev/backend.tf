@@ -11,4 +11,10 @@ terraform {
       version = "~> 5"
     }
   }
+  cloud {
+    organization = "traipoap"
+    workspaces {
+      name = "aws"
+    }
+  }
 }

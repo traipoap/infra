@@ -1,10 +1,12 @@
 locals {
   # Selectable /api/* routing target, driven by var.api_origin_mode:
-  #   "lambda" -> Lambda only, "k3s" -> K3s-Origin only, "group" -> K3s first, Lambda fallback.
+  #   "lambda"     -> Lambda only
+  #   "on-premise" -> OnPrem-Origin only
+  #   "group"      -> OnPrem first, Lambda fallback
   api_target_origin_id = {
-    lambda = "Lambda-API-Target"
-    k3s    = "K3s-Origin"
-    group  = "K3s-Lambda-OriginGroup"
+    lambda       = "Lambda-API-Target"
+    "on-premise" = "OnPrem-Origin"
+    group        = "OnPrem-Lambda-OriginGroup"
   }[var.api_origin_mode]
 }
 
@@ -58,11 +60,11 @@ resource "aws_cloudfront_distribution" "s3_distribution" {
     }
   }
 
-  # Shared primary origin: the K3s ingress (Astro static via nginx + Gin API).
+  # Shared primary origin: the on-premise ingress (Astro static via nginx + Gin API).
   # First member of both origin groups below.
   origin {
     domain_name = var.primary_origin_domain
-    origin_id   = "K3s-Origin"
+    origin_id   = "OnPrem-Origin"
 
     custom_origin_config {
       http_port              = 80
@@ -72,16 +74,16 @@ resource "aws_cloudfront_distribution" "s3_distribution" {
     }
   }
 
-  # API path failover group: try K3s first, fall back to Lambda on 500/502/503/504.
+  # API path failover group: try on-premise first, fall back to Lambda on 500/502/503/504.
   origin_group {
-    origin_id = "K3s-Lambda-OriginGroup"
+    origin_id = "OnPrem-Lambda-OriginGroup"
 
     failover_criteria {
       status_codes = [404, 500, 502, 503, 504]
     }
 
     member {
-      origin_id = "K3s-Origin"
+      origin_id = "OnPrem-Origin"
     }
 
     member {
@@ -89,16 +91,16 @@ resource "aws_cloudfront_distribution" "s3_distribution" {
     }
   }
 
-  # Static site failover group: try K3s first, fall back to the S3 Astro bucket on 500/502/503/504.
+  # Static site failover group: try on-premise first, fall back to the S3 Astro bucket on 500/502/503/504.
   origin_group {
-    origin_id = "K3s-S3-OriginGroup"
+    origin_id = "OnPrem-S3-OriginGroup"
 
     failover_criteria {
       status_codes = [404, 500, 502, 503, 504]
     }
 
     member {
-      origin_id = "K3s-Origin"
+      origin_id = "OnPrem-Origin"
     }
 
     member {
@@ -113,9 +115,9 @@ resource "aws_cloudfront_distribution" "s3_distribution" {
 
   # API behavior: no caching (TTLs 0), all HTTP methods allowed, and
   # query strings / cookies / auth headers are forwarded to the origin.
-  # Target origin is selectable via var.api_origin_mode (default: "k3s").
+  # Target origin is selectable via var.api_origin_mode (default: "on-premise").
   # Note: "group" mode relies on failover, which is unreliable for POST
-  # requests — prefer "lambda" or "k3s" for write-heavy APIs.
+  # requests — prefer "lambda" or "on-premise" for write-heavy APIs.
   ordered_cache_behavior {
     path_pattern           = "/api/*"
     target_origin_id       = local.api_target_origin_id
@@ -137,11 +139,11 @@ resource "aws_cloudfront_distribution" "s3_distribution" {
     max_ttl     = 0
   }
 
-  # No caching: every request goes to the origin (K3s first, S3 on 5xx).
+  # No caching: every request goes to the origin (on-premise first, S3 on 5xx).
   default_cache_behavior {
     allowed_methods  = ["GET", "HEAD"]
     cached_methods   = ["GET", "HEAD"]
-    target_origin_id = "K3s-S3-OriginGroup"
+    target_origin_id = "OnPrem-S3-OriginGroup"
 
     forwarded_values {
       query_string = false

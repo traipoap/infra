@@ -2,6 +2,7 @@
 variable "aws_region" {
   type        = string
   description = "Default AWS region for resource provisioning (e.g., ap-southeast-1)"
+  default = "ap-southeast-7"
 }
 
 variable "aws_access_key" {
@@ -19,6 +20,7 @@ variable "aws_secret_key" {
 variable "environment" {
   type        = string
   description = "Deployment environment name (e.g., dev, staging, prod)"
+  default = "dev"
 }
 
 variable "cloudflare_api_token" {

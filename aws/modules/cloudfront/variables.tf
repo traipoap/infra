@@ -9,17 +9,17 @@ variable "domain_name" {
 
 variable "primary_origin_domain" {
   type        = string
-  description = "Primary origin (K3s ingress) FQDN to try before failing over to S3/Lambda."
+  description = "Primary origin (on-premise ingress) FQDN to try before failing over to S3/Lambda."
 }
 
 variable "api_origin_mode" {
   type        = string
-  default     = "k3s"
-  description = "Where /api/* traffic is routed: \"lambda\" (Lambda only), \"k3s\" (K3s-Origin only — emphasized default), or \"group\" (K3s first, failover to Lambda on 5xx)."
+  default     = "on-premise"
+  description = "Where /api/* traffic is routed: \"lambda\" (Lambda only), \"on-premise\" (OnPrem-Origin only — default), or \"group\" (OnPrem first, failover to Lambda on 5xx)."
 
   validation {
-    condition     = contains(["lambda", "k3s", "group"], var.api_origin_mode)
-    error_message = "api_origin_mode must be one of: lambda, k3s, group."
+    condition     = contains(["lambda", "on-premise", "group"], var.api_origin_mode)
+    error_message = "api_origin_mode must be one of: lambda, on-premise, group."
   }
 }
 
