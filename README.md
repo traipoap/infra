@@ -9,6 +9,8 @@ A Kubernetes lab platform on Proxmox: 3 control-plane + 3 worker VMs on Debian 1
 
 Terraform clones VMs from template VMs and renders the Ansible inventory and HAProxy config; Ansible owns all software state. `terraform apply` builds the platform, `terraform destroy` tears it down.
 
+Beyond the on-prem cluster the repo also carries the public **AWS edge** (`aws/` — CloudFront + S3 + ACM in front of the on-premise ingress, state on HCP workspace `aws`) plus early **Azure** and **GCP** scaffolding (`azure/`, `gcp/`).
+
 ## Architecture
 
 ```mermaid
@@ -79,7 +81,7 @@ architecture-beta
 | `master` → `[controlplan]` | kubeadm control plane (etcd quorum, kube-apiserver), Cilium agent | 2 vCPU, 4 GB RAM, 32 GB disk |
 | `worker` → `[workernode]` | kubelet + workload pods, Cilium agent | 2 vCPU, 8 GB RAM, 32 GB disk |
 
-### Default nodes (from `terraform/variables.tf`)
+### Default nodes (from `proxmox/variables.tf`)
 
 | Name | VM ID | PVE node | IP | Cloned from | Datastore |
 |---|---|---|---|---|---|
@@ -113,6 +115,9 @@ architecture-beta
 | 12 | Secrets outside git | Terraform reads `secrets.auto.tfvars` (gitignored); Ansible reads env vars |
 | 13 | Syslog fan-out through HAProxy | One entry point (`:514` TCP/UDP) balanced across all K8s nodes (`:30514`) |
 | 14 | Phased security hardening, UFW off by default | `docs/security-hardening-plan.md`; per-phase toggles in `group_vars/all.yml`, pilot one node before enabling the firewall |
+| 15 | CloudFront origin groups, on-premise-first with failover | `/api/*` and static traffic prefer the on-premise ingress (`portfolio-origin.traipoap.com`); the S3 bucket (static) and Lambda (API, when re-enabled) absorb 4xx/5xx — the site survives cluster outages |
+| 16 | Lambda/ECR modules kept but disabled | the API runs as Gin on the on-premise ingress; the container path stays one uncomment + `api_origin_mode` switch away |
+| 17 | One HCP Terraform workspace per stack | `proxmox` + `aws` workspaces isolate state; every push is versioned and rollback-able in the HCP UI |
 
 ## Tech Stack
 
@@ -124,6 +129,7 @@ architecture-beta
 | Container runtimes | containerd 2.x + crun |
 | Edge / logging | HAProxy (L7 LB, stats, syslog relay, `:6443` API LB) |
 | Storage | nfs-kernel-server, Garage 2.6.0 (S3-compatible) |
+| Cloud edge (`aws/`) | AWS CloudFront + S3 + ACM + VPC (`hashicorp/aws` ≥ 6.0), Cloudflare DNS (`cloudflare/cloudflare` ~> 5), HCP workspace `aws` |
 
 ## Repository Structure
 
@@ -160,12 +166,22 @@ architecture-beta
 │       ├── runtime/                       # LEGACY (youki/crun runtime for the K3s stack)
 │       └── security-hardening/            # phased hardening per docs/security-hardening-plan.md
 ├── aws/
-│   ├── environments/dev/                  # dev environment wiring the modules below
+│   ├── README.md                          # edge architecture diagram
+│   ├── environments/dev/                  # the AWS edge — HCP workspace "aws" (see below)
+│   │   ├── backend.tf                     # HCP Terraform backend + required providers
+│   │   ├── main.tf                        # wires vpc, iam, acm, s3, cloudfront (ecr/lambda disabled)
+│   │   ├── provider.tf                    # aws + cloudflare providers
+│   │   ├── variables.tf                   # every knob for the edge stack
+│   │   └── secrets.auto.tfvars            # gitignored — AWS keys, Cloudflare token, env config
 │   └── modules/                           # vpc, iam, s3, ecr, acm, cloudfront, lambda
+├── azure/
+│   └── environments/dev/                  # scaffolding — azurerm example (resource group + VNet)
 ├── docs/
 │   └── security-hardening-plan.md         # phase plan + rollback notes for playbook 06
-├── terraform/
-│   ├── backend.tf                         # HCP Terraform (org: traipoap, workspace: proxmox)
+├── gcp/
+│   └── environments/dev/                  # scaffolding — google provider, no resources yet
+├── proxmox/                               # the Proxmox VM stack (formerly terraform/)
+│   ├── backend.tf                         # HCP Terraform (org: traipoap, workspace: proxmox) + providers
 │   ├── provider.tf                        # bpg/proxmox (SSH agent mode)
 │   ├── variables.tf                       # networking + per-role VM spec lists
 │   ├── locals.tf                          # flattens specs into the node map
@@ -199,7 +215,7 @@ git clone <this-repo> && cd infra
 
 ### 2. Configure Terraform
 
-Create `terraform/secrets.auto.tfvars` (gitignored):
+Create `proxmox/secrets.auto.tfvars` (gitignored):
 
 ```hcl
 proxmox_password = "CHANGE_ME"
@@ -220,7 +236,7 @@ Everything else has defaults in `variables.tf` — override via `terraform.tfvar
 ### 3. Provision the VMs
 
 ```bash
-cd terraform
+cd proxmox
 terraform login
 terraform apply
 ```
@@ -378,28 +394,85 @@ HAProxy (config rendered by Terraform from `templates/haproxy.tpl`):
 
 > Lab platform. For production: move `admin:securepass` out of the templates, restrict the NFS export to the cluster subnet, terminate TLS at the edge.
 
-## Terraform State
+## AWS Edge (CloudFront + S3 + on-premise origin)
 
-State is stored remotely on **HCP Terraform** (organization `traipoap`, workspace `proxmox`), configured in `terraform/backend.tf`. The workspace runs in **local execution mode**: `terraform plan/apply` execute on your machine and push a new state version to HCP afterwards — every push is kept as a version you can browse and roll back to in the HCP UI (workspace → States tab).
+`aws/environments/dev` is the public edge in front of the lab: a CloudFront distribution serving **portfolio.traipoap.com** (Cloudflare keeps the CNAME to the distribution, DNS-only/grey cloud), with the on-premise ingress as the primary origin and the S3 static site as failover. The ACM certificate is DNS-validated through CNAME records the `acm` module writes to Cloudflare automatically.
+
+```mermaid
+flowchart LR
+  usr([Browser]) --> cf["CloudFront<br/>portfolio.traipoap.com"]
+  cf -->|"/api/*"| onprem["on-premise ingress<br/>portfolio-origin.traipoap.com<br/>(Astro/nginx + Gin, Cloudflare Tunnel)"]
+  cf -->|"static: origin group"| grp{{"OnPrem-S3-OriginGroup"}}
+  grp -->|"1st"| onprem
+  grp -->|"5xx failover"| s3["S3 astro-static-app-dev-2026<br/>(OAC s3-astro-oac)"]
+```
+
+### What's deployed (dev)
+
+| Piece | Value |
+|---|---|
+| CloudFront distribution | alias `portfolio.traipoap.com`, viewer cert = ACM `portfolio.traipoap.com` (us-east-1), CloudFront function `astro-static-app-dev-2026-astro-router` (clean-URL rewrite) |
+| Origins | on-premise ingress `portfolio-origin.traipoap.com` (primary — `/api/*` + static) · S3 `astro-static-app-dev-2026` (ap-southeast-7, behind OAC) as static failover |
+| API routing | `api_origin_mode` = `on-premise` by default (`/api/*` → OnPrem-Origin only); `lambda` / `group` switch to the Function URL or on-premise-first-with-Lambda-failover |
+| TLS | ACM cert `portfolio.traipoap.com` (ISSUED), validation CNAMEs managed in Cloudflare by Terraform |
+| Network | VPC `microservices` (172.16.0.0/16) + 3 × /26 subnets — `172.16.0.0/26`, `.64/26`, `.128/26` → AZ ap-southeast-7a/b/c (`.192/26` spare), IGW, public route table |
+| IAM | role `portfolio-lambda-role` + inline policy — execution role for the Lambda modules |
+
+**`ecr` and `lambda` are currently disabled** (commented out in `main.tf`): the API runs as Gin on the on-premise ingress. Re-enabling is one uncomment away — switch `api_proxy_target` back to the Lambda Function URL (the comment in `main.tf` shows the line) and set `api_origin_mode` as needed.
+
+### Deploying
 
 ```bash
-cd terraform
-terraform init          # links this directory to the HCP workspace
-terraform state list    # lists resources in the remote state
-terraform show          # dumps the full remote state
+cd aws/environments/dev
+terraform init    # links to HCP workspace "aws" (backend.tf)
+terraform plan
+terraform apply
+```
+
+All knobs + secrets live in `secrets.auto.tfvars` (gitignored): AWS keys, Cloudflare API token + zone ID, VPC/S3/CloudFront names, and the `portfolio.*` domains.
+
+### Recovering after state loss
+
+If the state is lost, the resources are re-adopted with **import blocks** (Terraform ≥ 1.7) in a temporary `imports.tf` — this is exactly how the dev state was rebuilt on 2026-12-24:
+
+1. Collect the real resource IDs (AWS CLI/console: VPC, subnets, IGW, route table + associations, SG, NACL, IAM role, ACM cert ARN, S3 bucket, CloudFront distribution/OAC/function; Cloudflare: `zone_id/record_id` per DNS record).
+2. One `import { to = module.<module>.<resource>  id = "<id>" }` per resource — and make sure `secrets.auto.tfvars` still matches what was originally applied, because name-derived values (IAM role name, CloudFront function name, ACM domain) are ForceNew: a mismatch shows up as destroys + replaces instead of a clean import.
+3. `terraform plan` must read `N to import, 0 to destroy`, then `terraform apply`, then **delete `imports.tf`** (import blocks are one-shot — keeping them errors on the next run).
+
+Gotchas hit while doing this: `aws_acm_certificate_validation` and `null_resource` do **not** support import (they are simply recreated on apply — harmless); route table associations import as `subnet_id/route_table_id`; Cloudflare DNS records import as `zone_id/record_id`.
+
+## Terraform State
+
+State is stored remotely on **HCP Terraform** (organization `traipoap`) — one workspace per stack:
+
+| Stack | Directory | HCP workspace | Backend file |
+|---|---|---|---|
+| Proxmox VMs | `proxmox/` | `proxmox` | `proxmox/backend.tf` |
+| AWS edge | `aws/environments/dev/` | `aws` | `aws/environments/dev/backend.tf` |
+
+The workspaces run in **local execution mode**: `terraform plan/apply` execute on your machine and push a new state version to HCP afterwards — every push is kept as a version you can browse and roll back to in the HCP UI (workspace → States tab).
+
+```bash
+cd proxmox                      # or cd aws/environments/dev
+terraform init                  # links this directory to the HCP workspace
+terraform state list            # lists resources in the remote state
+terraform show                  # dumps the full remote state
 ```
 
 - Never run Terraform from a different directory or workspace — that is a different state.
-- The HCP workspace holds the real state; local `*.tfstate` files are gitignored and no longer used.
+- The HCP workspace holds the real state; local `*.tfstate` files are gitignored. In `aws/environments/dev` the local `terraform.tfstate` is a 0-byte remnant of the migration to HCP — `terraform.tfstate.backup` keeps the last local snapshot (22 resources) for reference.
+- Lost the AWS state? See [Recovering after state loss](#recovering-after-state-loss).
 
 ## Destroying the Cluster
 
 ```bash
-cd terraform
+cd proxmox
 terraform destroy
 ```
 
 Removes the cloned VMs and cloud-init snippets. Template VMs and local files are left in place.
+
+The AWS edge is a separate stack with its own state: `cd aws/environments/dev && terraform destroy` tears down CloudFront/S3/ACM/VPC/IAM. Note the S3 bucket is `force_destroy = false` — empty it first or the destroy fails.
 
 ## Troubleshooting
 
@@ -414,3 +487,4 @@ Removes the cloned VMs and cloud-init snippets. Template VMs and local files are
 - **Garage credentials** — if auto-generated, the full values are in `/etc/garage.toml` and the systemd unit on the super-node.
 - **HAProxy shows no backends** — confirm `inventory/hosts` and `haproxy.cfg.j2` were rendered by the latest `terraform apply` (both are generated files).
 - **Ansible logs** — `ansible/logs/bootstrap-<timestamp>.log`
+- **AWS dev state lost / resources showing as unmanaged** — rebuild with import blocks in a temporary `imports.tf` (see [AWS Edge → Recovering after state loss](#aws-edge-cloudfront--s3--on-premise-origin)), then delete the file after a successful apply.
